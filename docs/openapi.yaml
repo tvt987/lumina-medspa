@@ -1,0 +1,520 @@
+openapi: 3.1.0
+info:
+  title: Lumina MedSpa Clinical Scheduling & Contraindication API
+  version: 3.0.0
+  summary: Swiss ISO-13485 aesthetic dermatology & dental slot locking, Fitzpatrick safety protocol planner, and 0% bank installment API.
+  description: |
+    Production .NET 10 Minimal API powering Lumina MedSpa v3.0.
+    Enforces atomic doctor + laser suite [start, end) half-open slot exclusion, RFC 9457 ProblemDetails error contracts,
+    Idempotency-Key SHA-256 replay/mismatch guards, Fitzpatrick I-VI contraindication validation, and mandatory inter-session dermal cooldowns.
+  contact:
+    name: TVT Studio Architecture Team
+    email: tinhkun102@gmail.com
+    url: https://github.com/tvt987/lumina-medspa
+servers:
+  - url: http://localhost:5080
+    description: Local .NET 10 API (Docker / Kestrel)
+  - url: http://localhost:8080
+    description: Local Nginx Edge Proxy (Docker Compose)
+tags:
+  - name: Health
+    description: Liveness and runtime metadata
+  - name: Catalog
+    description: Dermatology, rejuvenation, and dental clinical catalog
+  - name: Protocols
+    description: 12-week Fitzpatrick-safe clinical treatment roadmap & payment comparator
+  - name: Appointments
+    description: Idempotent doctor + room time-slot locking & clinical cooldown enforcement
+
+paths:
+  /health:
+    get:
+      tags: [Health]
+      operationId: getHealth
+      summary: Service health probe
+      responses:
+        '200':
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, service, version, runtime, timestampUtc]
+                properties:
+                  status:
+                    type: string
+                    const: healthy
+                  service:
+                    type: string
+                    example: lumina-clinical-api
+                  version:
+                    type: string
+                    example: 3.0.0
+                  runtime:
+                    type: string
+                    example: .NET 10
+                  timestampUtc:
+                    type: string
+                    format: date-time
+
+  /api/v1/treatments:
+    get:
+      tags: [Catalog]
+      operationId: getTreatments
+      summary: List clinical treatments, doctors, and rooms
+      parameters:
+        - name: category
+          in: query
+          required: false
+          description: Optional clinical category filter
+          schema:
+            $ref: '#/components/schemas/TreatmentCategory'
+      responses:
+        '200':
+          description: Clinical catalog with Fitzpatrick ranges and mandatory recovery intervals
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TreatmentCatalogResponse'
+
+  /api/v1/protocols/plan:
+    post:
+      tags: [Protocols]
+      operationId: createProtocolPlan
+      summary: Generate a 12-week Fitzpatrick-safe clinical roadmap and 5-tier payment comparison
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProtocolPlanRequest'
+            examples:
+              melasmaFitzIV:
+                summary: Melasma · Fitzpatrick IV · Clinical
+                value:
+                  concern: MelasmaPigmentation
+                  fitzpatrick: IV
+                  intensity: Clinical
+              melasmaFitzVIGuarded:
+                summary: Melasma · Fitzpatrick VI · Intensive (Auto-Guarded)
+                value:
+                  concern: MelasmaPigmentation
+                  fitzpatrick: VI
+                  intensity: Intensive
+      responses:
+        '200':
+          description: Deterministic 12-week clinical treatment roadmap with safety warnings and payment comparison
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProtocolPlanResponse'
+        '400':
+          description: Invalid protocol parameters
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/appointments/book:
+    post:
+      tags: [Appointments]
+      operationId: bookAppointment
+      summary: Atomically lock a doctor + clinical room time slot with idempotency and dermal cooldown guards
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: Unique client-generated idempotency key (4-128 chars). Replays return 200 OK; mismatched payloads return 409 Conflict.
+          schema:
+            type: string
+            minLength: 4
+            maxLength: 128
+            example: lum-book-2026-1210-001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BookAppointmentRequest'
+      responses:
+        '201':
+          description: Clinical slot atomically locked and confirmed
+          headers:
+            Location:
+              description: Canonical URI of the confirmed appointment
+              schema:
+                type: string
+                example: /api/v1/appointments/LUM-2026-7K9P2Q
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppointmentConfirmation'
+        '200':
+          description: Idempotent replay of an already committed booking with identical key and payload
+          headers:
+            X-Idempotency-Replayed:
+              description: Present and set to 'true' when replayed from the idempotency store
+              schema:
+                type: string
+                const: 'true'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppointmentConfirmation'
+        '400':
+          description: Missing Idempotency-Key or invalid request fields
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Doctor slot overlap, laser room overlap, patient cooldown conflict, or idempotency payload mismatch
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '422':
+          description: Treatment contraindicated for patient's Fitzpatrick skin phototype
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/appointments/{bookingCode}:
+    get:
+      tags: [Appointments]
+      operationId: getAppointmentByCode
+      summary: Retrieve a confirmed clinical appointment by booking code
+      parameters:
+        - name: bookingCode
+          in: path
+          required: true
+          schema:
+            type: string
+            example: LUM-2026-7K9P2Q
+      responses:
+        '200':
+          description: Appointment confirmation record
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppointmentConfirmation'
+        '404':
+          description: Appointment not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+components:
+  schemas:
+    TreatmentCategory:
+      type: string
+      enum: [Dental, Dermatology, Rejuvenation]
+
+    DeviceClass:
+      type: string
+      enum:
+        - OpticalDental
+        - PicosecondLaser755
+        - DualWaveMicroneedleRf
+        - MicroUltrasoundSmas
+        - MonopolarRf
+        - VortexHydroLed
+        - ClinicalPeel
+
+    SkinConcern:
+      type: string
+      enum: [MelasmaPigmentation, AcneScars, CollagenHifu, GlassSkinBarrier]
+
+    FitzpatrickType:
+      type: string
+      enum: ['I', 'II', 'III', 'IV', 'V', 'VI']
+
+    IntensityTolerance:
+      type: string
+      enum: [Gentle, Clinical, Intensive]
+
+    WarningSeverity:
+      type: string
+      enum: [Info, Caution, Critical]
+
+    RoomType:
+      type: string
+      enum: [DentalSuite, LaserSuite, RejuvenationSuite, HydraSuite]
+
+    TreatmentCatalogItem:
+      type: object
+      required:
+        - id
+        - code
+        - name
+        - category
+        - priceVnd
+        - durationMinutes
+        - deviceClass
+        - fitzpatrickMin
+        - fitzpatrickMax
+        - minRecoveryDays
+        - downtimeDays
+        - leadDoctorId
+        - requiredRoomType
+      properties:
+        id: { type: string }
+        code: { type: string }
+        name: { type: string }
+        category: { $ref: '#/components/schemas/TreatmentCategory' }
+        priceVnd: { type: integer, format: int64 }
+        durationMinutes: { type: integer }
+        deviceClass: { $ref: '#/components/schemas/DeviceClass' }
+        fitzpatrickMin: { $ref: '#/components/schemas/FitzpatrickType' }
+        fitzpatrickMax: { $ref: '#/components/schemas/FitzpatrickType' }
+        minRecoveryDays: { type: integer }
+        downtimeDays: { type: integer }
+        leadDoctorId: { type: string }
+        requiredRoomType: { $ref: '#/components/schemas/RoomType' }
+
+    DoctorProfile:
+      type: object
+      required: [id, name, specialty, branchIds]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        specialty: { $ref: '#/components/schemas/TreatmentCategory' }
+        branchIds:
+          type: array
+          items: { type: string }
+
+    ClinicalRoom:
+      type: object
+      required: [id, branchId, name, roomType]
+      properties:
+        id: { type: string }
+        branchId: { type: string }
+        name: { type: string }
+        roomType: { $ref: '#/components/schemas/RoomType' }
+
+    TreatmentCatalogResponse:
+      type: object
+      required: [treatments, doctors, rooms]
+      properties:
+        treatments:
+          type: array
+          items: { $ref: '#/components/schemas/TreatmentCatalogItem' }
+        doctors:
+          type: array
+          items: { $ref: '#/components/schemas/DoctorProfile' }
+        rooms:
+          type: array
+          items: { $ref: '#/components/schemas/ClinicalRoom' }
+
+    ProtocolPlanRequest:
+      type: object
+      required: [concern, fitzpatrick, intensity]
+      properties:
+        concern: { $ref: '#/components/schemas/SkinConcern' }
+        fitzpatrick: { $ref: '#/components/schemas/FitzpatrickType' }
+        intensity: { $ref: '#/components/schemas/IntensityTolerance' }
+
+    RoadmapSessionPlan:
+      type: object
+      required:
+        - sessionIndex
+        - week
+        - dayOffset
+        - treatmentId
+        - treatmentCode
+        - treatmentName
+        - deviceClass
+        - durationMinutes
+        - downtimeDays
+        - minRecoveryAfterDays
+        - actualGapFromPreviousDays
+        - unitPriceVnd
+        - safetyAdjusted
+        - energyProtocolNote
+      properties:
+        sessionIndex: { type: integer }
+        week: { type: integer, minimum: 1, maximum: 12 }
+        dayOffset: { type: integer, minimum: 0, maximum: 84 }
+        treatmentId: { type: string }
+        treatmentCode: { type: string }
+        treatmentName: { type: string }
+        deviceClass: { $ref: '#/components/schemas/DeviceClass' }
+        durationMinutes: { type: integer }
+        downtimeDays: { type: integer }
+        minRecoveryAfterDays: { type: integer }
+        actualGapFromPreviousDays: { type: integer }
+        unitPriceVnd: { type: integer, format: int64 }
+        safetyAdjusted: { type: boolean }
+        energyProtocolNote: { type: string }
+
+    ContraindicationAlert:
+      type: object
+      required: [code, severity, title, detail]
+      properties:
+        code: { type: string }
+        severity: { $ref: '#/components/schemas/WarningSeverity' }
+        title: { type: string }
+        detail: { type: string }
+
+    RecoveryPoint:
+      type: object
+      required: [week, clarityIndex, collagenDensityIndex, barrierIntegrityIndex, hasSession]
+      properties:
+        week: { type: integer, minimum: 0, maximum: 12 }
+        clarityIndex: { type: integer, minimum: 0, maximum: 100 }
+        collagenDensityIndex: { type: integer, minimum: 0, maximum: 100 }
+        barrierIntegrityIndex: { type: integer, minimum: 0, maximum: 100 }
+        hasSession: { type: boolean }
+        sessionIndex: { type: [integer, 'null'] }
+
+    PaymentPlanComparison:
+      type: object
+      required:
+        - optionId
+        - label
+        - aprPercent
+        - discountRate
+        - months
+        - upfrontDepositVnd
+        - monthlyVnd
+        - finalMonthVnd
+        - totalPayableVnd
+        - savingsVsPayPerSessionVnd
+      properties:
+        optionId: { type: string }
+        label: { type: string }
+        aprPercent: { type: number }
+        discountRate: { type: number }
+        months: { type: integer }
+        upfrontDepositVnd: { type: integer, format: int64 }
+        monthlyVnd: { type: integer, format: int64 }
+        finalMonthVnd: { type: integer, format: int64 }
+        totalPayableVnd: { type: integer, format: int64 }
+        savingsVsPayPerSessionVnd: { type: integer, format: int64 }
+
+    ProtocolPlanResponse:
+      type: object
+      required:
+        - protocolCode
+        - concern
+        - fitzpatrick
+        - requestedIntensity
+        - effectiveIntensity
+        - leadDoctorId
+        - durationWeeks
+        - totalSessions
+        - totalDowntimeDays
+        - minSafeGapDaysEnforced
+        - standardSubtotalVnd
+        - sessions
+        - warnings
+        - recoveryCurve
+        - paymentPlans
+      properties:
+        protocolCode: { type: string }
+        concern: { $ref: '#/components/schemas/SkinConcern' }
+        fitzpatrick: { $ref: '#/components/schemas/FitzpatrickType' }
+        requestedIntensity: { $ref: '#/components/schemas/IntensityTolerance' }
+        effectiveIntensity: { $ref: '#/components/schemas/IntensityTolerance' }
+        leadDoctorId: { type: string }
+        durationWeeks: { type: integer, const: 12 }
+        totalSessions: { type: integer }
+        totalDowntimeDays: { type: integer }
+        minSafeGapDaysEnforced: { type: integer }
+        standardSubtotalVnd: { type: integer, format: int64 }
+        sessions:
+          type: array
+          items: { $ref: '#/components/schemas/RoadmapSessionPlan' }
+        warnings:
+          type: array
+          items: { $ref: '#/components/schemas/ContraindicationAlert' }
+        recoveryCurve:
+          type: array
+          items: { $ref: '#/components/schemas/RecoveryPoint' }
+        paymentPlans:
+          type: array
+          items: { $ref: '#/components/schemas/PaymentPlanComparison' }
+
+    BookAppointmentRequest:
+      type: object
+      required:
+        - branchId
+        - doctorId
+        - roomId
+        - patientId
+        - patientName
+        - patientPhone
+        - treatmentId
+        - startUtc
+      properties:
+        branchId: { type: string, example: q1-thaodien }
+        doctorId: { type: string, example: dr-claire-tran }
+        roomId: { type: string, example: room-laser-01 }
+        patientId: { type: string, example: pat-2026-001 }
+        patientName: { type: string, example: Nguyen Minh Thu }
+        patientPhone: { type: string, example: '0931467024' }
+        treatmentId: { type: string, example: picosure-pro }
+        startUtc: { type: string, format: date-time, example: '2026-12-10T02:00:00Z' }
+        fitzpatrick: { $ref: '#/components/schemas/FitzpatrickType' }
+        notes: { type: [string, 'null'] }
+
+    AppointmentConfirmation:
+      type: object
+      required:
+        - bookingCode
+        - status
+        - branchId
+        - doctorId
+        - roomId
+        - patientId
+        - patientName
+        - patientPhone
+        - treatmentId
+        - treatmentCode
+        - treatmentName
+        - deviceClass
+        - fitzpatrick
+        - startUtc
+        - endUtc
+        - durationMinutes
+        - priceVnd
+        - depositVnd
+        - minRecoveryDays
+        - cooldownUntilUtc
+        - createdAtUtc
+        - idempotencyKey
+      properties:
+        bookingCode: { type: string, example: LUM-2026-7K9P2Q }
+        status: { type: string, example: CONFIRMED }
+        branchId: { type: string }
+        doctorId: { type: string }
+        roomId: { type: string }
+        patientId: { type: string }
+        patientName: { type: string }
+        patientPhone: { type: string }
+        treatmentId: { type: string }
+        treatmentCode: { type: string }
+        treatmentName: { type: string }
+        deviceClass: { $ref: '#/components/schemas/DeviceClass' }
+        fitzpatrick: { $ref: '#/components/schemas/FitzpatrickType' }
+        startUtc: { type: string, format: date-time }
+        endUtc: { type: string, format: date-time }
+        durationMinutes: { type: integer }
+        priceVnd: { type: integer, format: int64 }
+        depositVnd: { type: integer, format: int64 }
+        minRecoveryDays: { type: integer }
+        cooldownUntilUtc: { type: string, format: date-time }
+        createdAtUtc: { type: string, format: date-time }
+        idempotencyKey: { type: string }
+
+    ProblemDetails:
+      type: object
+      properties:
+        type: { type: string }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string }
+        errorCode: { type: string }

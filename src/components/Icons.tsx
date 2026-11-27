@@ -243,3 +243,21 @@ export function LayersIcon(props: IconProps) {
     </svg>
   );
 }
+
+export function AlertTriangleIcon(props: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true" {...props}>
+      <path d="M12 4L20.5 19H3.5L12 4Z" strokeLinejoin="round" />
+      <path d="M12 10V13.8" strokeLinecap="round" />
+      <circle cx="12" cy="16.5" r="0.8" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function ActivityPulseIcon(props: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true" {...props}>
+      <path d="M3 12H7L9.8 6L14.2 18L17 12H21" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}

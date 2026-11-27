@@ -221,3 +221,109 @@ export interface PatientReview {
   verifiedDate: string;
   quote: LocalizedText;
 }
+
+export type SkinConcern =
+  | 'melasma-pigmentation'
+  | 'acne-scars'
+  | 'collagen-hifu'
+  | 'glass-skin-barrier';
+
+export type FitzpatrickType = 'I' | 'II' | 'III' | 'IV' | 'V' | 'VI';
+
+export type IntensityTolerance = 'gentle' | 'clinical' | 'intensive';
+
+export type DeviceClass =
+  | 'picosecond-755'
+  | 'dual-wave-rf'
+  | 'micro-ultrasound-smas'
+  | 'monopolar-rf'
+  | 'vortex-hydro-led'
+  | 'clinical-peel';
+
+export type RoadmapWarningSeverity = 'info' | 'caution' | 'critical';
+
+export type PaymentPlanOptionId =
+  | 'full-bundle-12'
+  | 'installment-3'
+  | 'installment-6'
+  | 'installment-12'
+  | 'pay-per-session';
+
+export interface RoadmapInput {
+  concern: SkinConcern;
+  fitzpatrick: FitzpatrickType;
+  intensity: IntensityTolerance;
+}
+
+export interface RoadmapSession {
+  sessionIndex: number;
+  week: number;
+  dayOffset: number;
+  treatmentId: string;
+  treatmentCode: string;
+  treatmentName: LocalizedText;
+  deviceClass: DeviceClass;
+  modalityLabel: LocalizedText;
+  durationMinutes: number;
+  downtimeDays: number;
+  minRecoveryAfterDays: number;
+  actualGapFromPreviousDays: number;
+  unitPriceVnd: number;
+  safetyAdjusted: boolean;
+  energyProtocolNote: LocalizedText;
+}
+
+export interface ContraindicationWarning {
+  code: string;
+  severity: RoadmapWarningSeverity;
+  title: LocalizedText;
+  detail: LocalizedText;
+}
+
+export interface RecoveryCurvePoint {
+  week: number;
+  clarityIndex: number;
+  collagenDensityIndex: number;
+  barrierIntegrityIndex: number;
+  hasSession: boolean;
+  sessionIndex?: number;
+}
+
+export interface RoadmapPaymentComparison {
+  id: PaymentPlanOptionId;
+  label: LocalizedText;
+  badge: LocalizedText;
+  apr: number;
+  discountRate: number;
+  months: number;
+  upfrontVnd: number;
+  monthlyVnd: number;
+  finalMonthVnd: number;
+  totalPayableVnd: number;
+  savingsVsPayPerSessionVnd: number;
+}
+
+export interface ClinicalRoadmapPlan {
+  protocolCode: string;
+  concern: SkinConcern;
+  fitzpatrick: FitzpatrickType;
+  requestedIntensity: IntensityTolerance;
+  effectiveIntensity: IntensityTolerance;
+  leadDoctorId: string;
+  durationWeeks: 12;
+  totalSessions: number;
+  totalDowntimeDays: number;
+  minSafeGapDaysEnforced: number;
+  standardSubtotalVnd: number;
+  sessions: RoadmapSession[];
+  warnings: ContraindicationWarning[];
+  recoveryCurve: RecoveryCurvePoint[];
+  paymentOptions: RoadmapPaymentComparison[];
+  recommendedTreatmentIds: string[];
+  recommendedSessionMap: Record<string, number>;
+}
+
+export interface RoadmapSafetyAuditResult {
+  safe: boolean;
+  violations: string[];
+}

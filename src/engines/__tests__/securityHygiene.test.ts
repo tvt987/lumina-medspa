@@ -45,7 +45,7 @@ describe('security & UI hygiene compliance', () => {
     }
   });
 
-  it('enforces strict meta Content-Security-Policy in index.html without meta-invalid directives', () => {
+  it('enforces strict meta Content-Security-Policy and Referrer-Policy in index.html without meta-invalid directives', () => {
     const html = Object.values(INDEX_HTML_MODULES)[0] ?? '';
     expect(html.length).toBeGreaterThan(100);
     expect(html).toContain('http-equiv="Content-Security-Policy"');
@@ -53,6 +53,14 @@ describe('security & UI hygiene compliance', () => {
     expect(html).toContain("script-src 'self'");
     expect(html).toContain("object-src 'none'");
     expect(html).toContain('https://img.vietqr.io');
+    expect(html).toContain('name="referrer" content="strict-origin-when-cross-origin"');
     expect(html).not.toContain('frame-ancestors');
+  });
+
+  it('contains zero custom cursor overrides across production source files', () => {
+    const entries = Object.entries(SOURCE_MODULES);
+    for (const [file, content] of entries) {
+      expect(/cursor\s*:\s*none/i.test(content), `Custom cursor hide found in ${file}`).toBe(false);
+    }
   });
 });

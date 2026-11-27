@@ -35,6 +35,7 @@ export function Header({
 
   const navItems = [
     { id: 'treatments', label: locale === 'vi' ? 'Liệu Trình' : 'Treatments' },
+    { id: 'roadmap', label: locale === 'vi' ? 'Phác Đồ 12T' : '12-Wk Roadmap' },
     { id: 'results', label: locale === 'vi' ? 'Kết Quả' : 'Results' },
     { id: 'diagnostic', label: locale === 'vi' ? 'Chẩn Đoán AI' : 'AI Diagnostic' },
     { id: 'bundle-estimator', label: locale === 'vi' ? 'Gói VIP & QR' : 'VIP Bundle' },
@@ -81,7 +82,7 @@ export function Header({
           </button>
 
           {/* Desktop Navigation */}
-          <nav className="hidden lg:flex items-center gap-5 xl:gap-6" aria-label="Main navigation">
+          <nav className="hidden lg:flex items-center gap-4 xl:gap-5" aria-label="Main navigation">
             {navItems.map((item) => (
               <button
                 key={item.id}
