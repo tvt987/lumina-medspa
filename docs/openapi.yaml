@@ -1,12 +1,13 @@
 openapi: 3.1.0
 info:
-  title: Lumina MedSpa Clinical Scheduling & Contraindication API
-  version: 3.0.0
-  summary: Swiss ISO-13485 aesthetic dermatology & dental slot locking, Fitzpatrick safety protocol planner, and 0% bank installment API.
+  title: Lumina MedSpa Clinical Scheduling, UV Photobiology & Clinic Economics API
+  version: 4.0.0
+  summary: Swiss ISO-13485 aesthetic dermatology & dental slot locking, Fitzpatrick safety roadmap, post-laser UV/SPF photobiology lab, and multi-suite laser CapEx payback API.
   description: |
-    Production .NET 10 Minimal API powering Lumina MedSpa v3.0.
+    Production .NET 10 Minimal API powering Lumina MedSpa v4.0.
     Enforces atomic doctor + laser suite [start, end) half-open slot exclusion, RFC 9457 ProblemDetails error contracts,
-    Idempotency-Key SHA-256 replay/mismatch guards, Fitzpatrick I-VI contraindication validation, and mandatory inter-session dermal cooldowns.
+    Idempotency-Key SHA-256 replay/mismatch guards, Fitzpatrick I-VI contraindication validation, mandatory inter-session dermal cooldowns,
+    post-laser 0.45x MED photobiology modeling, and multi-suite laser CapEx payback analytics.
   contact:
     name: TVT Studio Architecture Team
     email: tinhkun102@gmail.com
@@ -25,6 +26,10 @@ tags:
     description: 12-week Fitzpatrick-safe clinical treatment roadmap & payment comparator
   - name: Appointments
     description: Idempotent doctor + room time-slot locking & clinical cooldown enforcement
+  - name: Photobiology
+    description: Fitzpatrick I-VI Minimal Erythema Dose (MED), post-laser 0.45x UV sensitivity & SPF reapplication schedule
+  - name: ClinicEconomics
+    description: Multi-suite aesthetic clinic throughput, consumable gross margin & laser device CapEx payback modeling
 
 paths:
   /health:
@@ -49,7 +54,7 @@ paths:
                     example: lumina-clinical-api
                   version:
                     type: string
-                    example: 3.0.0
+                    example: 4.0.0
                   runtime:
                     type: string
                     example: .NET 10
@@ -201,6 +206,75 @@ paths:
                 $ref: '#/components/schemas/AppointmentConfirmation'
         '404':
           description: Appointment not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/clinical/uv-regimen:
+    post:
+      tags: [Photobiology]
+      operationId: computeUvRegimen
+      summary: Compute Fitzpatrick I-VI Minimal Erythema Dose (MED), 0.45x post-laser UV threshold, PIH risk, diurnal curve & Swiss skincare protocol
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UvRegimenRequest'
+            examples:
+              hcmcPostLaserFitzIV:
+                summary: HCMC UV 11 · Fitzpatrick IV · Post-PicoSure (0.45x)
+                value:
+                  fitzpatrick: IV
+                  peakUvIndex: 11
+                  spfRating: 50
+                  paGrade: PA++++
+                  postLaserActive: true
+                  procedureType: PicoSure-755
+      responses:
+        '200':
+          description: Computed photobiology protection schedule, 13-point diurnal UV curve (06:00-18:00), and Swiss post-procedure skincare regimen
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UvRegimenResponse'
+        '400':
+          description: Invalid UV photobiology input parameters
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/clinic/capacity-roi:
+    post:
+      tags: [ClinicEconomics]
+      operationId: calculateClinicCapacityRoi
+      summary: Model multi-suite clinic utilization, monthly revenue, consumable gross margin & exact laser device CapEx payback month
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClinicCapacityRoiRequest'
+            examples:
+              flagship5Suites:
+                summary: Flagship 5 Suites · 2 PicoSure/HIFU Lasers · 10h/day · 72% Utilization
+                value:
+                  treatmentSuites: 5
+                  laserDevices: 2
+                  operatingHoursPerDay: 10
+                  utilizationRatePct: 72
+                  operatingDaysPerMonth: 26
+      responses:
+        '200':
+          description: Deterministic monthly throughput, revenue, consumable margin, EBITDA, and 24-month laser CapEx payback trajectory
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClinicCapacityRoiResponse'
+        '400':
+          description: Clinic capacity parameters out of supported bounds
           content:
             application/problem+json:
               schema:
@@ -518,3 +592,196 @@ components:
         detail: { type: string }
         instance: { type: string }
         errorCode: { type: string }
+
+    PihRiskGrade:
+      type: string
+      enum: [Low, Moderate, High, Critical]
+
+    CapacityHealthStatus:
+      type: string
+      enum: [Optimal, HighThroughput, UnderUtilized, DeviceBottleneck]
+
+    UvRegimenRequest:
+      type: object
+      required: [fitzpatrick, peakUvIndex, spfRating, paGrade, postLaserActive]
+      properties:
+        fitzpatrick: { $ref: '#/components/schemas/FitzpatrickType' }
+        peakUvIndex: { type: integer, minimum: 1, maximum: 12 }
+        spfRating: { type: integer, enum: [15, 30, 50] }
+        paGrade: { type: string, enum: ['PA++', 'PA+++', 'PA++++'] }
+        postLaserActive: { type: boolean }
+        procedureType: { type: [string, 'null'], example: PicoSure-755 }
+
+    DiurnalUvPoint:
+      type: object
+      required: [hour, timeLabel, uvIndex, safeMedMinutes, protectedSafeMinutes, reapplyMarker]
+      properties:
+        hour: { type: integer, minimum: 6, maximum: 18 }
+        timeLabel: { type: string, example: '12:00' }
+        uvIndex: { type: number }
+        safeMedMinutes: { type: integer }
+        protectedSafeMinutes: { type: integer }
+        reapplyMarker: { type: boolean }
+
+    ReapplicationSlot:
+      type: object
+      required: [timeLabel, hourDecimal, uvAtSlot]
+      properties:
+        timeLabel: { type: string, example: '07:30' }
+        hourDecimal: { type: number, example: 7.5 }
+        uvAtSlot: { type: number, example: 3.8 }
+
+    SkincareRegimenStep:
+      type: object
+      required: [phase, title, activeIngredients, clinicalGuidance]
+      properties:
+        phase: { type: string, enum: [AM, SHIELD, MIDDAY, PM] }
+        title: { type: string }
+        activeIngredients: { type: string }
+        clinicalGuidance: { type: string }
+
+    UvRegimenResponse:
+      type: object
+      required:
+        - protocolCode
+        - fitzpatrick
+        - peakUvIndex
+        - spfRating
+        - paGrade
+        - postLaserActive
+        - procedureType
+        - photosensitivityMultiplier
+        - postProcedureGuardDays
+        - medThresholdJoulesPerM2
+        - unprotectedMedMinutes
+        - effectiveSafeMedMinutes
+        - protectedExposureCapMinutes
+        - uvaProtectionPct
+        - reapplicationIntervalMinutes
+        - reapplicationSchedule
+        - pihRiskScore
+        - pihRiskGrade
+        - diurnalCurve
+        - skincareProtocol
+        - clinicalAlerts
+      properties:
+        protocolCode: { type: string, example: LUM-UV-F4-UV11-SPF50-POSTLASER }
+        fitzpatrick: { $ref: '#/components/schemas/FitzpatrickType' }
+        peakUvIndex: { type: integer }
+        spfRating: { type: integer }
+        paGrade: { type: string }
+        postLaserActive: { type: boolean }
+        procedureType: { type: string }
+        photosensitivityMultiplier: { type: number, example: 0.45 }
+        postProcedureGuardDays: { type: integer, example: 14 }
+        medThresholdJoulesPerM2: { type: integer }
+        unprotectedMedMinutes: { type: integer }
+        effectiveSafeMedMinutes: { type: integer }
+        protectedExposureCapMinutes: { type: integer }
+        uvaProtectionPct: { type: integer }
+        reapplicationIntervalMinutes: { type: integer }
+        reapplicationSchedule:
+          type: array
+          items: { $ref: '#/components/schemas/ReapplicationSlot' }
+        pihRiskScore: { type: integer, minimum: 0, maximum: 100 }
+        pihRiskGrade: { $ref: '#/components/schemas/PihRiskGrade' }
+        diurnalCurve:
+          type: array
+          items: { $ref: '#/components/schemas/DiurnalUvPoint' }
+        skincareProtocol:
+          type: array
+          items: { $ref: '#/components/schemas/SkincareRegimenStep' }
+        clinicalAlerts:
+          type: array
+          items: { $ref: '#/components/schemas/ContraindicationAlert' }
+
+    ClinicCapacityRoiRequest:
+      type: object
+      required: [treatmentSuites, laserDevices, operatingHoursPerDay, utilizationRatePct]
+      properties:
+        treatmentSuites: { type: integer, minimum: 2, maximum: 8 }
+        laserDevices: { type: integer, minimum: 1, maximum: 4 }
+        operatingHoursPerDay: { type: integer, minimum: 8, maximum: 12 }
+        utilizationRatePct: { type: integer, minimum: 45, maximum: 90 }
+        operatingDaysPerMonth: { type: integer, minimum: 20, maximum: 30, default: 26 }
+
+    CapExPaybackPoint:
+      type: object
+      required: [month, cumulativeLaserNetVnd, remainingLaserCapExVnd, isPaidBack]
+      properties:
+        month: { type: integer, minimum: 0, maximum: 24 }
+        cumulativeLaserNetVnd: { type: integer, format: int64 }
+        remainingLaserCapExVnd: { type: integer, format: int64 }
+        isPaidBack: { type: boolean }
+
+    ClinicCapacityRoiResponse:
+      type: object
+      required:
+        - treatmentSuites
+        - laserDevices
+        - effectiveLaserSuites
+        - idleLaserDevices
+        - operatingHoursPerDay
+        - utilizationRatePct
+        - operatingDaysPerMonth
+        - monthlyAvailableSuiteHours
+        - monthlyActiveSuiteHours
+        - monthlyLaserSessions
+        - monthlyClinicalCareSessions
+        - monthlyTotalSessions
+        - monthlyLaserRevenueVnd
+        - monthlyCareRevenueVnd
+        - monthlyRevenueVnd
+        - monthlyConsumablesCostVnd
+        - monthlyGrossProfitVnd
+        - consumableMarginPct
+        - monthlyFixedOpExVnd
+        - monthlyCommissionAndCacVnd
+        - monthlyTotalOpExVnd
+        - monthlyNetOperatingProfitVnd
+        - operatingMarginPct
+        - monthlyLaserNetContributionVnd
+        - laserCapExVnd
+        - suiteBuildoutCapExVnd
+        - totalCapExVnd
+        - breakEvenUtilizationPct
+        - healthStatus
+        - bottleneckAdvisory
+        - cashFlowTimeline
+      properties:
+        treatmentSuites: { type: integer }
+        laserDevices: { type: integer }
+        effectiveLaserSuites: { type: integer }
+        idleLaserDevices: { type: integer }
+        operatingHoursPerDay: { type: integer }
+        utilizationRatePct: { type: integer }
+        operatingDaysPerMonth: { type: integer }
+        monthlyAvailableSuiteHours: { type: integer }
+        monthlyActiveSuiteHours: { type: number }
+        monthlyLaserSessions: { type: integer }
+        monthlyClinicalCareSessions: { type: integer }
+        monthlyTotalSessions: { type: integer }
+        monthlyLaserRevenueVnd: { type: integer, format: int64 }
+        monthlyCareRevenueVnd: { type: integer, format: int64 }
+        monthlyRevenueVnd: { type: integer, format: int64 }
+        monthlyConsumablesCostVnd: { type: integer, format: int64 }
+        monthlyGrossProfitVnd: { type: integer, format: int64 }
+        consumableMarginPct: { type: number }
+        monthlyFixedOpExVnd: { type: integer, format: int64 }
+        monthlyCommissionAndCacVnd: { type: integer, format: int64 }
+        monthlyTotalOpExVnd: { type: integer, format: int64 }
+        monthlyNetOperatingProfitVnd: { type: integer, format: int64 }
+        operatingMarginPct: { type: number }
+        monthlyLaserNetContributionVnd: { type: integer, format: int64 }
+        laserCapExVnd: { type: integer, format: int64 }
+        suiteBuildoutCapExVnd: { type: integer, format: int64 }
+        totalCapExVnd: { type: integer, format: int64 }
+        laserCapExPaybackMonths: { type: [number, 'null'] }
+        laserCapExPaybackMonthNumber: { type: [integer, 'null'] }
+        fullClinicPaybackMonths: { type: [number, 'null'] }
+        breakEvenUtilizationPct: { type: number }
+        healthStatus: { $ref: '#/components/schemas/CapacityHealthStatus' }
+        bottleneckAdvisory: { type: string }
+        cashFlowTimeline:
+          type: array
+          items: { $ref: '#/components/schemas/CapExPaybackPoint' }

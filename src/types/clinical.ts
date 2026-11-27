@@ -327,3 +327,133 @@ export interface RoadmapSafetyAuditResult {
   safe: boolean;
   violations: string[];
 }
+
+export type SpfRating = 15 | 30 | 50;
+
+export type PaProtectionGrade = 'PA++' | 'PA+++' | 'PA++++';
+
+export type PostProcedureMode = 'none' | 'picosure-755' | 'co2-peel';
+
+export type PihRiskGrade = 'low' | 'moderate' | 'high' | 'critical';
+
+export type UvClimatePresetId = 'hcmc-dry' | 'coastal-phuquoc' | 'hanoi-cloud' | 'zurich-alpine';
+
+export interface UvProtectionInput {
+  fitzpatrick: FitzpatrickType;
+  peakUvIndex: number; // 1..12
+  spfRating: SpfRating;
+  paGrade: PaProtectionGrade;
+  postLaserActive: boolean;
+  procedureMode?: PostProcedureMode;
+}
+
+export interface DiurnalUvPoint {
+  hour: number; // 6..18
+  timeLabel: string; // '06:00'..'18:00'
+  uvIndex: number;
+  safeMedMinutes: number;
+  protectedSafeMinutes: number;
+  reapplyMarker: boolean;
+}
+
+export interface ReapplicationSlot {
+  timeLabel: string; // '07:30'
+  hourDecimal: number; // 7.5
+  uvAtSlot: number;
+}
+
+export interface SkincareRegimenStep {
+  phase: 'AM' | 'SHIELD' | 'MIDDAY' | 'PM';
+  title: LocalizedText;
+  actives: LocalizedText;
+  guidance: LocalizedText;
+}
+
+export interface UvClinicalAlert {
+  code: string;
+  severity: RoadmapWarningSeverity;
+  title: LocalizedText;
+  detail: LocalizedText;
+}
+
+export interface UvProtectionPlan {
+  protocolCode: string;
+  fitzpatrick: FitzpatrickType;
+  peakUvIndex: number;
+  spfRating: SpfRating;
+  paGrade: PaProtectionGrade;
+  postLaserActive: boolean;
+  procedureMode: PostProcedureMode;
+  photosensitivityMultiplier: number; // 0.45 when post-laser/peel else 1.0
+  postProcedureGuardDays: number; // 14 when post-laser/peel else 0
+  medThresholdJoulesPerM2: number;
+  unprotectedMedMinutes: number;
+  effectiveSafeMedMinutes: number;
+  protectedExposureCapMinutes: number;
+  uvaProtectionPct: number;
+  reapplicationIntervalMinutes: number;
+  reapplicationSlots: ReapplicationSlot[];
+  pihRiskScore: number; // 0..100
+  pihRiskGrade: PihRiskGrade;
+  diurnalCurve: DiurnalUvPoint[];
+  skincareProtocol: SkincareRegimenStep[];
+  alerts: UvClinicalAlert[];
+}
+
+export type CapacityHealthStatus =
+  | 'optimal'
+  | 'high-throughput'
+  | 'under-utilized'
+  | 'device-bottleneck';
+
+export interface ClinicCapacityInput {
+  treatmentSuites: number; // 2..8
+  laserDevices: number; // 1..4
+  operatingHoursPerDay: number; // 8..12
+  utilizationRatePct: number; // 45..90
+  operatingDaysPerMonth?: number; // default 26 (20..30)
+}
+
+export interface CapExPaybackPoint {
+  month: number; // 0..24
+  cumulativeLaserNetVnd: number;
+  remainingLaserCapExVnd: number;
+  isPaidBack: boolean;
+}
+
+export interface ClinicCapacityRoiResult {
+  treatmentSuites: number;
+  laserDevices: number;
+  effectiveLaserSuites: number;
+  idleLaserDevices: number;
+  operatingHoursPerDay: number;
+  utilizationRatePct: number;
+  operatingDaysPerMonth: number;
+  monthlyAvailableSuiteHours: number;
+  monthlyActiveSuiteHours: number;
+  monthlyLaserSessions: number;
+  monthlyClinicalCareSessions: number;
+  monthlyTotalSessions: number;
+  monthlyLaserRevenueVnd: number;
+  monthlyCareRevenueVnd: number;
+  monthlyRevenueVnd: number;
+  monthlyConsumablesCostVnd: number;
+  monthlyGrossProfitVnd: number;
+  consumableMarginPct: number;
+  monthlyFixedOpExVnd: number;
+  monthlyCommissionAndCacVnd: number;
+  monthlyTotalOpExVnd: number;
+  monthlyNetOperatingProfitVnd: number;
+  operatingMarginPct: number;
+  monthlyLaserNetContributionVnd: number;
+  laserCapExVnd: number;
+  suiteBuildoutCapExVnd: number;
+  totalCapExVnd: number;
+  laserCapExPaybackMonths: number | null;
+  laserCapExPaybackMonthNumber: number | null;
+  fullClinicPaybackMonths: number | null;
+  breakEvenUtilizationPct: number;
+  healthStatus: CapacityHealthStatus;
+  bottleneckAdvisory: LocalizedText;
+  cashFlowTimeline: CapExPaybackPoint[];
+}

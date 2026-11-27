@@ -32,6 +32,7 @@ import type {
 
 // Code-split below-the-fold clinical modules & print dossier for lean initial entry chunk
 const TreatmentRoadmapStudio = lazy(() => import('./components/TreatmentRoadmapStudio'));
+const UvProtectionLab = lazy(() => import('./components/UvProtectionLab'));
 const BeforeAfterComparator = lazy(() =>
   import('./components/BeforeAfterComparator').then((m) => ({
     default: m.BeforeAfterComparator,
@@ -390,6 +391,10 @@ export function App() {
                 applyRoadmapProtocol(plan, paymentOption, 'bundle-estimator')
               }
             />
+          </Suspense>
+
+          <Suspense fallback={<SectionSkeleton id="uv-protection-lab" />}>
+            <UvProtectionLab locale={locale} currency={currency} />
           </Suspense>
 
           <Suspense fallback={<SectionSkeleton id="results" />}>

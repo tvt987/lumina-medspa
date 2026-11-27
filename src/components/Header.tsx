@@ -35,12 +35,13 @@ export function Header({
 
   const navItems = [
     { id: 'treatments', label: locale === 'vi' ? 'Liệu Trình' : 'Treatments' },
-    { id: 'roadmap', label: locale === 'vi' ? 'Phác Đồ 12T' : '12-Wk Roadmap' },
+    { id: 'roadmap', label: locale === 'vi' ? 'Phác Đồ 12T' : '12-Wk Plan' },
+    { id: 'uv-protection-lab', label: locale === 'vi' ? 'Lab UV & ROI' : 'UV & ROI Lab' },
     { id: 'results', label: locale === 'vi' ? 'Kết Quả' : 'Results' },
-    { id: 'diagnostic', label: locale === 'vi' ? 'Chẩn Đoán AI' : 'AI Diagnostic' },
-    { id: 'bundle-estimator', label: locale === 'vi' ? 'Gói VIP & QR' : 'VIP Bundle' },
+    { id: 'diagnostic', label: locale === 'vi' ? 'Chẩn Đoán AI' : 'AI Skin' },
+    { id: 'bundle-estimator', label: locale === 'vi' ? 'Gói VIP' : 'VIP Bundle' },
     { id: 'booking', label: locale === 'vi' ? 'Đặt Lịch' : 'Booking' },
-    { id: 'vault', label: locale === 'vi' ? 'Hồ Sơ Vault' : 'My Vault', badge: vaultCount },
+    { id: 'vault', label: locale === 'vi' ? 'Vault' : 'Vault', badge: vaultCount },
   ];
 
   const handleLink = (id: string) => {

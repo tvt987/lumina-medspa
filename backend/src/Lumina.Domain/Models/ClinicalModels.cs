@@ -205,3 +205,118 @@ public sealed record BookingOutcome(
     string? ErrorCode = null,
     string? ErrorTitle = null,
     string? ErrorDetail = null);
+
+public enum PihRiskGrade
+{
+    Low,
+    Moderate,
+    High,
+    Critical,
+}
+
+public enum CapacityHealthStatus
+{
+    Optimal,
+    HighThroughput,
+    UnderUtilized,
+    DeviceBottleneck,
+}
+
+public sealed record UvRegimenRequest(
+    FitzpatrickType Fitzpatrick,
+    int PeakUvIndex,
+    int SpfRating,
+    string PaGrade,
+    bool PostLaserActive,
+    string? ProcedureType = null);
+
+public sealed record DiurnalUvPoint(
+    int Hour,
+    string TimeLabel,
+    decimal UvIndex,
+    int SafeMedMinutes,
+    int ProtectedSafeMinutes,
+    bool ReapplyMarker);
+
+public sealed record ReapplicationSlot(
+    string TimeLabel,
+    decimal HourDecimal,
+    decimal UvAtSlot);
+
+public sealed record SkincareRegimenStep(
+    string Phase,
+    string Title,
+    string ActiveIngredients,
+    string ClinicalGuidance);
+
+public sealed record UvRegimenResponse(
+    string ProtocolCode,
+    FitzpatrickType Fitzpatrick,
+    int PeakUvIndex,
+    int SpfRating,
+    string PaGrade,
+    bool PostLaserActive,
+    string ProcedureType,
+    decimal PhotosensitivityMultiplier,
+    int PostProcedureGuardDays,
+    int MedThresholdJoulesPerM2,
+    int UnprotectedMedMinutes,
+    int EffectiveSafeMedMinutes,
+    int ProtectedExposureCapMinutes,
+    int UvaProtectionPct,
+    int ReapplicationIntervalMinutes,
+    IReadOnlyList<ReapplicationSlot> ReapplicationSchedule,
+    int PihRiskScore,
+    PihRiskGrade PihRiskGrade,
+    IReadOnlyList<DiurnalUvPoint> DiurnalCurve,
+    IReadOnlyList<SkincareRegimenStep> SkincareProtocol,
+    IReadOnlyList<ContraindicationAlert> ClinicalAlerts);
+
+public sealed record ClinicCapacityRoiRequest(
+    int TreatmentSuites,
+    int LaserDevices,
+    int OperatingHoursPerDay,
+    int UtilizationRatePct,
+    int OperatingDaysPerMonth = 26);
+
+public sealed record CapExPaybackPoint(
+    int Month,
+    long CumulativeLaserNetVnd,
+    long RemainingLaserCapExVnd,
+    bool IsPaidBack);
+
+public sealed record ClinicCapacityRoiResponse(
+    int TreatmentSuites,
+    int LaserDevices,
+    int EffectiveLaserSuites,
+    int IdleLaserDevices,
+    int OperatingHoursPerDay,
+    int UtilizationRatePct,
+    int OperatingDaysPerMonth,
+    int MonthlyAvailableSuiteHours,
+    decimal MonthlyActiveSuiteHours,
+    int MonthlyLaserSessions,
+    int MonthlyClinicalCareSessions,
+    int MonthlyTotalSessions,
+    long MonthlyLaserRevenueVnd,
+    long MonthlyCareRevenueVnd,
+    long MonthlyRevenueVnd,
+    long MonthlyConsumablesCostVnd,
+    long MonthlyGrossProfitVnd,
+    decimal ConsumableMarginPct,
+    long MonthlyFixedOpExVnd,
+    long MonthlyCommissionAndCacVnd,
+    long MonthlyTotalOpExVnd,
+    long MonthlyNetOperatingProfitVnd,
+    decimal OperatingMarginPct,
+    long MonthlyLaserNetContributionVnd,
+    long LaserCapExVnd,
+    long SuiteBuildoutCapExVnd,
+    long TotalCapExVnd,
+    decimal? LaserCapExPaybackMonths,
+    int? LaserCapExPaybackMonthNumber,
+    decimal? FullClinicPaybackMonths,
+    decimal BreakEvenUtilizationPct,
+    CapacityHealthStatus HealthStatus,
+    string BottleneckAdvisory,
+    IReadOnlyList<CapExPaybackPoint> CashFlowTimeline);

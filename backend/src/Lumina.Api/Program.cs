@@ -14,6 +14,8 @@ builder.Services.Configure<JsonOptions>(options =>
 builder.Services.AddProblemDetails();
 builder.Services.AddSingleton<ClinicalProtocolPlanner>();
 builder.Services.AddSingleton<AppointmentSchedulingService>();
+builder.Services.AddSingleton<UvProtectionService>();
+builder.Services.AddSingleton<ClinicCapacityService>();
 
 builder.Services.AddCors(options =>
 {
@@ -36,7 +38,7 @@ app.MapGet("/health", () => Results.Ok(new
 {
     status = "healthy",
     service = "lumina-clinical-api",
-    version = "3.0.0",
+    version = "4.0.0",
     runtime = ".NET 10",
     timestampUtc = DateTimeOffset.UtcNow,
 }))
@@ -134,6 +136,38 @@ v1.MapGet("/appointments/{bookingCode}", (string bookingCode, AppointmentSchedul
     return Results.Ok(appt);
 })
 .WithName("GetAppointmentByCode");
+
+v1.MapPost("/clinical/uv-regimen", (UvRegimenRequest request, UvProtectionService uvService) =>
+{
+    if (!UvProtectionService.TryValidate(request, out var errorDetail))
+    {
+        return Results.Problem(
+            title: "Invalid UV photobiology parameters",
+            detail: errorDetail,
+            statusCode: StatusCodes.Status400BadRequest,
+            type: "https://lumina-medspa.ch/errors/invalid-uv-regimen-input");
+    }
+
+    var regimen = uvService.ComputeRegimen(request);
+    return Results.Ok(regimen);
+})
+.WithName("ComputeUvRegimen");
+
+v1.MapPost("/clinic/capacity-roi", (ClinicCapacityRoiRequest request, ClinicCapacityService capacityService) =>
+{
+    if (!ClinicCapacityService.TryValidate(request, out var errorDetail))
+    {
+        return Results.Problem(
+            title: "Invalid clinic capacity parameters",
+            detail: errorDetail,
+            statusCode: StatusCodes.Status400BadRequest,
+            type: "https://lumina-medspa.ch/errors/invalid-capacity-roi-input");
+    }
+
+    var roi = capacityService.CalculateRoi(request);
+    return Results.Ok(roi);
+})
+.WithName("CalculateClinicCapacityRoi");
 
 app.Run();
 

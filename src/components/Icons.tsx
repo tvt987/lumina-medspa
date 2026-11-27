@@ -261,3 +261,24 @@ export function ActivityPulseIcon(props: IconProps) {
     </svg>
   );
 }
+
+export function DropletShieldIcon(props: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true" {...props}>
+      <path
+        d="M12 3.2C9.2 7.2 6 10.6 6 14.3A6 6 0 0 0 18 14.3C18 10.6 14.8 7.2 12 3.2Z"
+        strokeLinejoin="round"
+      />
+      <path d="M9.5 14.6A2.6 2.6 0 0 0 12.1 17.2" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function BuildingSuiteIcon(props: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true" {...props}>
+      <rect x="4" y="4" width="16" height="16" rx="2.5" />
+      <path d="M9 4V20M15 4V20M4 10H20M4 15H20" strokeLinecap="round" />
+    </svg>
+  );
+}
