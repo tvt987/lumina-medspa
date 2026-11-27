@@ -13,6 +13,7 @@ interface HeaderProps {
   currency: Currency;
   theme: Theme;
   selectedCount: number;
+  vaultCount: number;
   onToggleLocale: () => void;
   onToggleCurrency: () => void;
   onToggleTheme: () => void;
@@ -24,6 +25,7 @@ export function Header({
   currency,
   theme,
   selectedCount,
+  vaultCount,
   onToggleLocale,
   onToggleCurrency,
   onToggleTheme,
@@ -33,10 +35,11 @@ export function Header({
 
   const navItems = [
     { id: 'treatments', label: locale === 'vi' ? 'Liệu Trình' : 'Treatments' },
-    { id: 'results', label: locale === 'vi' ? 'Kết Quả Lâm Sàng' : 'Clinical Results' },
+    { id: 'results', label: locale === 'vi' ? 'Kết Quả' : 'Results' },
     { id: 'diagnostic', label: locale === 'vi' ? 'Chẩn Đoán AI' : 'AI Diagnostic' },
+    { id: 'bundle-estimator', label: locale === 'vi' ? 'Gói VIP & QR' : 'VIP Bundle' },
     { id: 'booking', label: locale === 'vi' ? 'Đặt Lịch' : 'Booking' },
-    { id: 'technology', label: locale === 'vi' ? 'Công Nghệ' : 'Technology' },
+    { id: 'vault', label: locale === 'vi' ? 'Hồ Sơ Vault' : 'My Vault', badge: vaultCount },
   ];
 
   const handleLink = (id: string) => {
@@ -78,16 +81,27 @@ export function Header({
           </button>
 
           {/* Desktop Navigation */}
-          <nav className="hidden lg:flex items-center gap-7" aria-label="Main navigation">
+          <nav className="hidden lg:flex items-center gap-5 xl:gap-6" aria-label="Main navigation">
             {navItems.map((item) => (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => handleLink(item.id)}
-                className="text-[13px] font-medium tracking-wide transition-colors cursor-pointer hover:opacity-100"
+                className="inline-flex items-center gap-1.5 text-[13px] font-medium tracking-wide whitespace-nowrap transition-colors cursor-pointer hover:opacity-100"
                 style={{ color: 'var(--ink-secondary)' }}
               >
-                {item.label}
+                <span>{item.label}</span>
+                {item.badge !== undefined && item.badge > 0 && (
+                  <span
+                    className="font-mono-tech inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[9.5px] font-semibold"
+                    style={{
+                      backgroundColor: 'var(--sage)',
+                      color: '#FAF8F4',
+                    }}
+                  >
+                    {item.badge}
+                  </span>
+                )}
               </button>
             ))}
           </nav>
@@ -202,10 +216,21 @@ export function Header({
               key={item.id}
               type="button"
               onClick={() => handleLink(item.id)}
-              className="block w-full text-left px-3 py-2.5 rounded-xl text-sm font-medium transition-colors"
+              className="flex items-center justify-between w-full text-left px-3 py-2.5 rounded-xl text-sm font-medium transition-colors"
               style={{ color: 'var(--ink)' }}
             >
-              {item.label}
+              <span>{item.label}</span>
+              {item.badge !== undefined && item.badge > 0 && (
+                <span
+                  className="font-mono-tech inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[10px] font-semibold"
+                  style={{
+                    backgroundColor: 'var(--sage)',
+                    color: '#FAF8F4',
+                  }}
+                >
+                  {item.badge}
+                </span>
+              )}
             </button>
           ))}
           <button

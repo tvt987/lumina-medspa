@@ -175,3 +175,71 @@ export function CloseIcon(props: IconProps) {
     </svg>
   );
 }
+
+export function MinusIcon(props: IconProps) {
+  return (
+    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true" {...props}>
+      <path d="M4.5 10H15.5" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function PrinterIcon(props: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true" {...props}>
+      <path d="M7 9V4.5H17V9" strokeLinejoin="round" />
+      <rect x="4" y="9" width="16" height="8" rx="2" />
+      <path d="M7 14.5H17V19.5H7V14.5Z" strokeLinejoin="round" />
+      <circle cx="17" cy="12" r="0.9" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function QrCodeIcon(props: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true" {...props}>
+      <rect x="3.5" y="3.5" width="6.5" height="6.5" rx="1" />
+      <rect x="14" y="3.5" width="6.5" height="6.5" rx="1" />
+      <rect x="3.5" y="14" width="6.5" height="6.5" rx="1" />
+      <path d="M14 14H17V17H14V14ZM18.5 14H20.5V16M20.5 18.5V20.5H17.5M14 19V20.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+export function VaultIcon(props: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true" {...props}>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+      <circle cx="12" cy="12" r="3.2" />
+      <path d="M12 8.8V7.2M12 16.8V15.2M15.2 12H16.8M7.2 12H8.8" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function CreditCardIcon(props: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true" {...props}>
+      <rect x="3" y="5.5" width="18" height="13" rx="2.2" />
+      <path d="M3 10H21M7 14.5H11" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function RefreshClockIcon(props: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true" {...props}>
+      <path d="M4.5 12A7.5 7.5 0 1 1 6.7 17.3" strokeLinecap="round" />
+      <path d="M4.5 16.5V12H9" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M12 8.2V12L14.6 13.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+export function LayersIcon(props: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true" {...props}>
+      <path d="M12 4L3.5 8.5L12 13L20.5 8.5L12 4Z" strokeLinejoin="round" />
+      <path d="M3.5 12.5L12 17L20.5 12.5M3.5 16.5L12 21L20.5 16.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}

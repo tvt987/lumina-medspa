@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { DOCTORS, TREATMENTS } from '../data/clinicalData';
-import { calculatePackagePricing, formatCurrency } from '../engines/pricingEngine';
+import { calculateVipBundlePlan, formatCurrency } from '../engines/pricingEngine';
 import type {
   Currency,
   Locale,
@@ -62,7 +62,11 @@ export function TreatmentCatalog({
   const selectedTreatments = TREATMENTS.filter((t) =>
     selectedTreatmentIds.includes(t.id)
   );
-  const comboPricing = calculatePackagePricing(selectedTreatments, true);
+  const comboPricing = calculateVipBundlePlan(
+    selectedTreatments.map((treatment) => ({ treatment, sessions: 1 })),
+    true
+  );
+  const discountPct = Math.round(comboPricing.discountRate * 100);
 
   const getDoctorName = (doctorId: string) =>
     DOCTORS.find((d) => d.id === doctorId)?.name ?? '';
@@ -95,8 +99,8 @@ export function TreatmentCatalog({
               style={{ color: 'var(--ink-secondary)' }}
             >
               {locale === 'vi'
-                ? 'Bảng giá minh bạch tuyệt đối, trực tiếp thăm khám và thực hiện bởi bác sĩ chuyên khoa. Kết hợp từ 2 dịch vụ tự động ưu đãi -15% Lumina Member Combo.'
-                : 'Transparent investment with zero hidden fees. Combine any 2+ clinical services to unlock an automatic -15% Lumina Member Combo privilege.'}
+                ? 'Bảng giá minh bạch tuyệt đối, trực tiếp thăm khám và thực hiện bởi bác sĩ chuyên khoa. Kết hợp 2+ dịch vụ giảm -10%, từ 3+ dịch vụ tự động ưu đãi -15% VIP Master Suite.'
+                : 'Transparent investment with zero hidden fees. Combine 2+ clinical services for -10% or 3+ services to unlock our -15% VIP Master Suite privilege.'}
             </p>
           </div>
 
@@ -148,21 +152,18 @@ export function TreatmentCatalog({
               <span
                 className="font-mono-tech text-[11px] uppercase tracking-[0.14em] px-2.5 py-1 rounded-full"
                 style={{
-                  backgroundColor: comboPricing.memberComboApplied
-                    ? 'var(--sage-soft)'
-                    : 'var(--accent-soft)',
-                  color: comboPricing.memberComboApplied
-                    ? 'var(--sage)'
-                    : 'var(--accent-strong)',
+                  backgroundColor:
+                    discountPct > 0 ? 'var(--sage-soft)' : 'var(--accent-soft)',
+                  color: discountPct > 0 ? 'var(--sage)' : 'var(--accent-strong)',
                 }}
               >
-                {comboPricing.memberComboApplied
+                {discountPct > 0
                   ? locale === 'vi'
-                    ? 'ƯU ĐÃI COMBO -15% ĐÃ KÍCH HOẠT'
-                    : 'MEMBER COMBO -15% ACTIVE'
+                    ? `ƯU ĐÃI GÓI VIP -${discountPct}% ĐÃ KÍCH HOẠT`
+                    : `VIP PACKAGE -${discountPct}% ACTIVE`
                   : locale === 'vi'
-                  ? `ĐÃ CHỌN ${selectedTreatments.length} DỊCH VỤ · THÊM 1 ĐỂ GIẢM 15%`
-                  : `${selectedTreatments.length} SELECTED · ADD 1 FOR -15% COMBO`}
+                  ? `ĐÃ CHỌN ${selectedTreatments.length} DỊCH VỤ · THÊM 1 ĐỂ GIẢM -10%`
+                  : `${selectedTreatments.length} SELECTED · ADD 1 FOR -10%`}
               </span>
               <span className="text-sm font-medium">
                 {selectedTreatments.map((t) => t.name[locale]).join(' + ')}
@@ -171,7 +172,7 @@ export function TreatmentCatalog({
 
             <div className="flex items-center gap-4 shrink-0">
               <div className="text-right">
-                {comboPricing.memberComboApplied && (
+                {discountPct > 0 && (
                   <div
                     className="font-mono-tech text-xs line-through"
                     style={{ color: 'var(--ink-muted)' }}

@@ -148,6 +148,69 @@ export interface ConfirmedAppointment extends AppointmentRequest {
   qrMatrix: boolean[][];
 }
 
+export type AppointmentStatus = 'confirmed' | 'deposit_paid' | 'completed' | 'cancelled';
+
+export type InstallmentMonths = 3 | 6 | 12;
+
+export type BundleDiscountTier = 'single' | 'duo-10' | 'vip-15';
+
+export interface BundleLineItem {
+  treatment: Treatment;
+  sessions: number;
+}
+
+export interface VipBundlePricingResult {
+  lineItems: {
+    treatment: Treatment;
+    sessions: number;
+    lineSubtotalVnd: number;
+  }[];
+  distinctTreatmentCount: number;
+  totalSessions: number;
+  totalDurationMinutes: number;
+  subtotalVnd: number;
+  discountTier: BundleDiscountTier;
+  discountRate: number;
+  discountVnd: number;
+  finalVnd: number;
+  depositVnd: number;
+  remainingBalanceVnd: number;
+}
+
+export interface InstallmentPlanResult {
+  months: InstallmentMonths;
+  apr: number;
+  finalVnd: number;
+  depositVnd: number;
+  financedVnd: number;
+  monthlyVnd: number;
+  finalMonthVnd: number;
+  fullPackageMonthlyVnd: number;
+}
+
+export interface VietQrDepositDetails {
+  bankBin: string;
+  bankCode: string;
+  bankShortName: string;
+  accountNumber: string;
+  accountName: string;
+  amountVnd: number;
+  memo: string;
+  imageUrl: string;
+  emvPayload: string;
+}
+
+export interface VaultAppointment extends ConfirmedAppointment {
+  status: AppointmentStatus;
+  updatedAtIso: string;
+  depositPaidAtIso?: string;
+  installmentMonths: InstallmentMonths;
+  sessionMap?: Record<string, number>;
+  rescheduleCount: number;
+  vietQrMemo: string;
+  vietQrUrl: string;
+}
+
 export interface PatientReview {
   id: string;
   caseCode: string;

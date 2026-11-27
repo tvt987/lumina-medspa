@@ -9,12 +9,20 @@ import {
   generateNextSevenDays,
   getAvailableTimeSlots,
 } from '../engines/bookingEngine';
-import { calculatePackagePricing, formatCurrency } from '../engines/pricingEngine';
+import {
+  INSTALLMENT_TERMS,
+  bundlePricingToPackageResult,
+  calculateInstallmentPlan,
+  calculateVipBundlePlan,
+  formatCurrency,
+} from '../engines/pricingEngine';
 import type {
   BookedSlotRecord,
   ConfirmedAppointment,
   Currency,
+  InstallmentMonths,
   Locale,
+  VaultAppointment,
 } from '../types/clinical';
 import {
   ArrowRightIcon,
@@ -26,22 +34,32 @@ import {
   LuminaMark,
   MapPinIcon,
   PhoneIcon,
+  PrinterIcon,
+  QrCodeIcon,
   Scan3DIcon,
   ShieldCheckIcon,
+  VaultIcon,
 } from './Icons';
+import { VietQrDepositCard } from './VietQrDepositCard';
 
 interface BookingSectionProps {
   locale: Locale;
   currency: Currency;
   selectedTreatmentIds: string[];
+  sessionMap: Record<string, number>;
   selectedDoctorId: string;
   memberComboOptIn: boolean;
+  installmentMonths: InstallmentMonths;
   bookedRecords: BookedSlotRecord[];
-  confirmedAppointment: ConfirmedAppointment | null;
+  confirmedAppointment: VaultAppointment | null;
   onChangeDoctor: (doctorId: string) => void;
   onToggleTreatment: (treatmentId: string) => void;
   onToggleMemberCombo: (optIn: boolean) => void;
+  onChangeInstallmentMonths: (months: InstallmentMonths) => void;
   onBookingConfirmed: (appointment: ConfirmedAppointment, record: BookedSlotRecord) => void;
+  onMarkDepositPaid: (bookingCode: string) => void;
+  onPrintAppointment: (appointment: VaultAppointment) => void;
+  onOpenVault: () => void;
   onResetBooking: () => void;
 }
 
@@ -61,14 +79,20 @@ export function BookingSection({
   locale,
   currency,
   selectedTreatmentIds,
+  sessionMap,
   selectedDoctorId,
   memberComboOptIn,
+  installmentMonths,
   bookedRecords,
   confirmedAppointment,
   onChangeDoctor,
   onToggleTreatment,
   onToggleMemberCombo,
+  onChangeInstallmentMonths,
   onBookingConfirmed,
+  onMarkDepositPaid,
+  onPrintAppointment,
+  onOpenVault,
   onResetBooking,
 }: BookingSectionProps) {
   const scheduleDays = useMemo(() => generateNextSevenDays(), []);
@@ -81,6 +105,7 @@ export function BookingSection({
   const [notes, setNotes] = useState('');
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [passTab, setPassTab] = useState<'checkin' | 'vietqr'>('checkin');
 
   const timeSlots = useMemo(
     () => getAvailableTimeSlots(branchId, selectedDoctorId, dateIso, bookedRecords),
@@ -101,10 +126,41 @@ export function BookingSection({
     [selectedTreatmentIds]
   );
 
-  const pricing = useMemo(
-    () => calculatePackagePricing(selectedTreatments, memberComboOptIn),
-    [selectedTreatments, memberComboOptIn]
+  const bundlePricing = useMemo(
+    () =>
+      calculateVipBundlePlan(
+        selectedTreatments.map((treatment) => ({
+          treatment,
+          sessions: sessionMap[treatment.id] ?? 1,
+        })),
+        memberComboOptIn
+      ),
+    [selectedTreatments, sessionMap, memberComboOptIn]
   );
+
+  const pricing = useMemo(
+    () => bundlePricingToPackageResult(bundlePricing),
+    [bundlePricing]
+  );
+
+  const installmentPreview = useMemo(
+    () =>
+      calculateInstallmentPlan(
+        pricing.finalVnd,
+        pricing.depositVnd,
+        installmentMonths
+      ),
+    [pricing.finalVnd, pricing.depositVnd, installmentMonths]
+  );
+
+  const confirmedInstallment = useMemo(() => {
+    if (!confirmedAppointment) return null;
+    return calculateInstallmentPlan(
+      confirmedAppointment.pricing.finalVnd,
+      confirmedAppointment.pricing.depositVnd,
+      confirmedAppointment.installmentMonths
+    );
+  }, [confirmedAppointment]);
 
   const activeBranch = BRANCHES.find((b) => b.id === branchId) ?? BRANCHES[0];
   const activeDoctor = DOCTORS.find((d) => d.id === selectedDoctorId) ?? DOCTORS[0];
@@ -152,7 +208,8 @@ export function BookingSection({
         patientEmail,
         notes,
       },
-      bookedRecords
+      bookedRecords,
+      pricing
     );
 
     if (!result.ok) {
@@ -160,6 +217,7 @@ export function BookingSection({
       return;
     }
 
+    setPassTab('checkin');
     onBookingConfirmed(result.appointment, result.record);
   };
 
@@ -678,133 +736,235 @@ export function BookingSection({
                   </button>
                 </div>
 
-                {/* Pass Body + SVG QR */}
+                {/* Pass Body: Tab Switcher (Check-In QR | Live Techcombank VietQR) */}
                 <div className="p-6 space-y-5">
-                  <div className="flex items-center gap-5">
-                    {/* Crisp SVG QR Check-In Pass */}
-                    <div
-                      className="p-2.5 rounded-2xl border shrink-0 bg-[#FAF8F4]"
-                      style={{ borderColor: 'var(--border-strong)' }}
-                    >
-                      <svg
-                        viewBox={`0 0 ${confirmedAppointment.qrMatrix.length} ${confirmedAppointment.qrMatrix.length}`}
-                        width={108}
-                        height={108}
-                        role="img"
-                        aria-label={`QR Check-In Pass ${confirmedAppointment.bookingCode}`}
-                        className="block"
-                      >
-                        <rect
-                          width={confirmedAppointment.qrMatrix.length}
-                          height={confirmedAppointment.qrMatrix.length}
-                          fill="#FAF8F4"
-                        />
-                        {confirmedAppointment.qrMatrix.map((row, rIdx) =>
-                          row.map((cell, cIdx) =>
-                            cell ? (
-                              <rect
-                                key={`${rIdx}-${cIdx}`}
-                                x={cIdx}
-                                y={rIdx}
-                                width={1}
-                                height={1}
-                                fill="#1B1815"
-                              />
-                            ) : null
-                          )
-                        )}
-                      </svg>
-                    </div>
-
-                    <div className="min-w-0 space-y-1.5">
-                      <span
-                        className="inline-flex items-center gap-1.5 font-mono-tech text-[10px] uppercase tracking-[0.14em] px-2.5 py-1 rounded-full font-semibold"
-                        style={{
-                          backgroundColor: 'var(--sage-soft)',
-                          color: 'var(--sage)',
-                        }}
-                      >
-                        <ShieldCheckIcon className="h-3.5 w-3.5" />
-                        <span>{locale === 'vi' ? 'ĐÃ XÁC NHẬN' : 'CONFIRMED'}</span>
-                      </span>
-                      <div className="font-serif-display text-2xl font-semibold leading-tight truncate">
-                        {confirmedAppointment.patientName}
-                      </div>
-                      <div
-                        className="font-mono-tech text-xs"
-                        style={{ color: 'var(--ink-muted)' }}
-                      >
-                        {confirmedAppointment.patientPhone}
-                      </div>
-                      <div
-                        className="font-mono-tech text-xs font-semibold flex items-center gap-1.5"
-                        style={{ color: 'var(--accent-strong)' }}
-                      >
-                        <CalendarIcon className="h-3.5 w-3.5" />
-                        <span>
-                          {confirmedAppointment.dateIso} · {confirmedAppointment.time}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Details Table */}
                   <div
-                    className="rounded-2xl border p-4 space-y-2.5 text-xs"
+                    className="grid grid-cols-2 gap-1.5 rounded-2xl p-1 border"
                     style={{
                       backgroundColor: 'var(--bg-subtle)',
                       borderColor: 'var(--border)',
                     }}
                   >
-                    <div className="flex items-start justify-between gap-3">
-                      <span style={{ color: 'var(--ink-muted)' }}>
-                        {locale === 'vi' ? 'Chi nhánh' : 'Branch'}
-                      </span>
-                      <span className="font-semibold text-right">
-                        {confirmedBranch?.name[locale]}
-                      </span>
-                    </div>
-                    <div className="flex items-start justify-between gap-3">
-                      <span style={{ color: 'var(--ink-muted)' }}>
-                        {locale === 'vi' ? 'Bác sĩ phụ trách' : 'Specialist'}
-                      </span>
-                      <span className="font-semibold text-right">
-                        {confirmedDoctor?.name}
-                      </span>
-                    </div>
-                    <div className="flex items-start justify-between gap-3">
-                      <span style={{ color: 'var(--ink-muted)' }}>
-                        {locale === 'vi' ? 'Phác đồ chọn' : 'Protocol'}
-                      </span>
-                      <span className="font-semibold text-right">
-                        {confirmedTreatments.map((t) => t.name[locale]).join(' + ')}
-                      </span>
-                    </div>
-                    <div
-                      className="pt-2.5 border-t flex items-baseline justify-between"
-                      style={{ borderColor: 'var(--border)' }}
+                    <button
+                      type="button"
+                      onClick={() => setPassTab('checkin')}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-xl py-2 px-2.5 text-[11px] font-mono-tech font-semibold transition-all cursor-pointer"
+                      style={{
+                        backgroundColor: passTab === 'checkin' ? 'var(--ink)' : 'transparent',
+                        color: passTab === 'checkin' ? 'var(--bg)' : 'var(--ink-secondary)',
+                      }}
                     >
-                      <span className="font-semibold">
-                        {locale === 'vi' ? 'Dự toán trọn gói' : 'Total Estimate'}
-                      </span>
-                      <div className="text-right">
-                        {confirmedAppointment.pricing.memberComboApplied && (
-                          <div
-                            className="font-mono-tech text-[10.5px]"
-                            style={{ color: 'var(--sage)' }}
-                          >
-                            {locale === 'vi' ? 'Đã giảm -15% Combo' : '-15% Combo Applied'}
-                          </div>
-                        )}
-                        <div className="font-mono-tech text-base font-bold">
-                          {formatCurrency(confirmedAppointment.pricing.finalVnd, currency)}
-                        </div>
-                      </div>
-                    </div>
+                      <ShieldCheckIcon className="h-3.5 w-3.5" />
+                      <span>{locale === 'vi' ? 'Thẻ Check-In QR' : 'Check-In Pass'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPassTab('vietqr')}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-xl py-2 px-2.5 text-[11px] font-mono-tech font-semibold transition-all cursor-pointer"
+                      style={{
+                        backgroundColor: passTab === 'vietqr' ? 'var(--ink)' : 'transparent',
+                        color: passTab === 'vietqr' ? 'var(--bg)' : 'var(--ink-secondary)',
+                      }}
+                    >
+                      <QrCodeIcon className="h-3.5 w-3.5" />
+                      <span>{locale === 'vi' ? 'VietQR Cọc 10%' : 'VietQR 10% Deposit'}</span>
+                    </button>
                   </div>
 
-                  {/* Download Actions (.ICS / .TXT / .JSON) */}
-                  <div className="grid grid-cols-3 gap-2">
+                  {passTab === 'vietqr' ? (
+                    <VietQrDepositCard
+                      locale={locale}
+                      currency={currency}
+                      amountVnd={confirmedAppointment.pricing.depositVnd}
+                      memo={confirmedAppointment.vietQrMemo}
+                      compact
+                      depositPaid={
+                        confirmedAppointment.status === 'deposit_paid' ||
+                        confirmedAppointment.status === 'completed'
+                      }
+                      onMarkDepositPaid={
+                        confirmedAppointment.status === 'confirmed'
+                          ? () => onMarkDepositPaid(confirmedAppointment.bookingCode)
+                          : undefined
+                      }
+                    />
+                  ) : (
+                    <>
+                      <div className="flex items-center gap-5">
+                        {/* Crisp SVG QR Check-In Pass */}
+                        <div
+                          className="p-2.5 rounded-2xl border shrink-0 bg-[#FAF8F4]"
+                          style={{ borderColor: 'var(--border-strong)' }}
+                        >
+                          <svg
+                            viewBox={`0 0 ${confirmedAppointment.qrMatrix.length} ${confirmedAppointment.qrMatrix.length}`}
+                            width={108}
+                            height={108}
+                            role="img"
+                            aria-label={`QR Check-In Pass ${confirmedAppointment.bookingCode}`}
+                            className="block"
+                          >
+                            <rect
+                              width={confirmedAppointment.qrMatrix.length}
+                              height={confirmedAppointment.qrMatrix.length}
+                              fill="#FAF8F4"
+                            />
+                            {confirmedAppointment.qrMatrix.map((row, rIdx) =>
+                              row.map((cell, cIdx) =>
+                                cell ? (
+                                  <rect
+                                    key={`${rIdx}-${cIdx}`}
+                                    x={cIdx}
+                                    y={rIdx}
+                                    width={1}
+                                    height={1}
+                                    fill="#1B1815"
+                                  />
+                                ) : null
+                              )
+                            )}
+                          </svg>
+                        </div>
+
+                        <div className="min-w-0 space-y-1.5">
+                          <span
+                            className="inline-flex items-center gap-1.5 font-mono-tech text-[10px] uppercase tracking-[0.14em] px-2.5 py-1 rounded-full font-semibold"
+                            style={{
+                              backgroundColor:
+                                confirmedAppointment.status === 'cancelled'
+                                  ? 'var(--danger-soft)'
+                                  : confirmedAppointment.status === 'deposit_paid'
+                                  ? 'var(--sage-soft)'
+                                  : 'var(--accent-soft)',
+                              color:
+                                confirmedAppointment.status === 'cancelled'
+                                  ? 'var(--danger)'
+                                  : confirmedAppointment.status === 'deposit_paid'
+                                  ? 'var(--sage)'
+                                  : 'var(--accent-strong)',
+                            }}
+                          >
+                            <ShieldCheckIcon className="h-3.5 w-3.5" />
+                            <span>
+                              {confirmedAppointment.status === 'deposit_paid'
+                                ? locale === 'vi'
+                                  ? 'ĐÃ CỌC VIETQR · DEPOSIT PAID'
+                                  : 'DEPOSIT PAID'
+                                : confirmedAppointment.status === 'completed'
+                                ? locale === 'vi'
+                                  ? 'HOÀN TẤT · COMPLETED'
+                                  : 'COMPLETED'
+                                : confirmedAppointment.status === 'cancelled'
+                                ? locale === 'vi'
+                                  ? 'ĐÃ HỦY'
+                                  : 'CANCELLED'
+                                : locale === 'vi'
+                                ? 'ĐÃ XÁC NHẬN · CONFIRMED'
+                                : 'CONFIRMED'}
+                            </span>
+                          </span>
+                          <div className="font-serif-display text-2xl font-semibold leading-tight truncate">
+                            {confirmedAppointment.patientName}
+                          </div>
+                          <div
+                            className="font-mono-tech text-xs"
+                            style={{ color: 'var(--ink-muted)' }}
+                          >
+                            {confirmedAppointment.patientPhone}
+                          </div>
+                          <div
+                            className="font-mono-tech text-xs font-semibold flex items-center gap-1.5"
+                            style={{ color: 'var(--accent-strong)' }}
+                          >
+                            <CalendarIcon className="h-3.5 w-3.5" />
+                            <span>
+                              {confirmedAppointment.dateIso} · {confirmedAppointment.time}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Details Table */}
+                      <div
+                        className="rounded-2xl border p-4 space-y-2.5 text-xs"
+                        style={{
+                          backgroundColor: 'var(--bg-subtle)',
+                          borderColor: 'var(--border)',
+                        }}
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <span style={{ color: 'var(--ink-muted)' }}>
+                            {locale === 'vi' ? 'Chi nhánh' : 'Branch'}
+                          </span>
+                          <span className="font-semibold text-right">
+                            {confirmedBranch?.name[locale]}
+                          </span>
+                        </div>
+                        <div className="flex items-start justify-between gap-3">
+                          <span style={{ color: 'var(--ink-muted)' }}>
+                            {locale === 'vi' ? 'Bác sĩ phụ trách' : 'Specialist'}
+                          </span>
+                          <span className="font-semibold text-right">
+                            {confirmedDoctor?.name}
+                          </span>
+                        </div>
+                        <div className="flex items-start justify-between gap-3">
+                          <span style={{ color: 'var(--ink-muted)' }}>
+                            {locale === 'vi' ? 'Phác đồ chọn' : 'Protocol'}
+                          </span>
+                          <span className="font-semibold text-right">
+                            {confirmedTreatments.map((t) => t.name[locale]).join(' + ')}
+                          </span>
+                        </div>
+                        {confirmedInstallment && (
+                          <div className="flex items-start justify-between gap-3">
+                            <span style={{ color: 'var(--ink-muted)' }}>
+                              {locale === 'vi'
+                                ? `Trả góp 0% (${confirmedInstallment.months} tháng)`
+                                : `0% Installment (${confirmedInstallment.months} mos)`}
+                            </span>
+                            <span
+                              className="font-mono-tech font-semibold text-right"
+                              style={{ color: 'var(--accent-strong)' }}
+                            >
+                              {formatCurrency(confirmedInstallment.monthlyVnd, currency)}/
+                              {locale === 'vi' ? 'th' : 'mo'}
+                            </span>
+                          </div>
+                        )}
+                        <div
+                          className="pt-2.5 border-t flex items-baseline justify-between"
+                          style={{ borderColor: 'var(--border)' }}
+                        >
+                          <span className="font-semibold">
+                            {locale === 'vi' ? 'Dự toán trọn gói' : 'Total Estimate'}
+                          </span>
+                          <div className="text-right">
+                            {confirmedAppointment.pricing.discountRate > 0 && (
+                              <div
+                                className="font-mono-tech text-[10.5px]"
+                                style={{ color: 'var(--sage)' }}
+                              >
+                                {locale === 'vi'
+                                  ? `Đã giảm -${Math.round(
+                                      confirmedAppointment.pricing.discountRate * 100
+                                    )}% Gói VIP`
+                                  : `-${Math.round(
+                                      confirmedAppointment.pricing.discountRate * 100
+                                    )}% Package Applied`}
+                              </div>
+                            )}
+                            <div className="font-mono-tech text-base font-bold">
+                              {formatCurrency(confirmedAppointment.pricing.finalVnd, currency)}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </>
+                  )}
+
+                  {/* Export & Formal A4 Print Actions (.ICS / .TXT / .JSON / Print A4) */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                     <button
                       type="button"
                       onClick={() =>
@@ -818,6 +978,15 @@ export function BookingSection({
                     >
                       <DownloadIcon className="h-3.5 w-3.5" />
                       <span>.ICS</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onPrintAppointment(confirmedAppointment)}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 px-2 text-[11px] font-mono-tech font-semibold btn-accent cursor-pointer"
+                    >
+                      <PrinterIcon className="h-3.5 w-3.5" />
+                      <span>{locale === 'vi' ? 'In A4' : 'A4 Print'}</span>
                     </button>
 
                     <button
@@ -890,15 +1059,25 @@ export function BookingSection({
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={onResetBooking}
-                    className="w-full rounded-full py-2.5 text-xs font-semibold btn-secondary cursor-pointer"
-                  >
-                    {locale === 'vi'
-                      ? 'Đặt Thêm Lịch Hẹn Khác (Khung Giờ Này Đã Được Khóa)'
-                      : 'Book Another Slot (This Slot Is Now Locked)'}
-                  </button>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={onOpenVault}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-full py-2.5 px-4 text-xs font-semibold btn-secondary cursor-pointer"
+                    >
+                      <VaultIcon className="h-3.5 w-3.5" />
+                      <span>
+                        {locale === 'vi' ? 'Quản Lý Trong Vault' : 'Manage in Vault'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onResetBooking}
+                      className="rounded-full py-2.5 px-4 text-xs font-semibold btn-secondary cursor-pointer"
+                    >
+                      {locale === 'vi' ? 'Đặt Thêm Lịch Khác' : 'Book Another Slot'}
+                    </button>
+                  </div>
                 </div>
               </div>
             ) : (
@@ -955,13 +1134,14 @@ export function BookingSection({
                         : `Selected Services (${selectedTreatments.length})`}
                     </span>
                     <span className="font-mono-tech text-[10px]" style={{ color: 'var(--ink-muted)' }}>
-                      {locale === 'vi' ? 'Chọn >=2 để giảm 15%' : 'Pick 2+ for -15%'}
+                      {locale === 'vi' ? '2+ giảm -10% · 3+ giảm -15%' : '2+ -10% · 3+ -15%'}
                     </span>
                   </div>
 
                   <div className="flex flex-wrap gap-1.5">
                     {TREATMENTS.map((t) => {
                       const active = selectedTreatmentIds.includes(t.id);
+                      const qty = sessionMap[t.id] ?? 1;
                       return (
                         <button
                           key={t.id}
@@ -975,14 +1155,17 @@ export function BookingSection({
                           }}
                         >
                           {active && <CheckIcon className="h-3 w-3" />}
-                          <span>{t.name[locale]}</span>
+                          <span>
+                            {t.name[locale]}
+                            {active && qty > 1 ? ` ×${qty}` : ''}
+                          </span>
                         </button>
                       );
                     })}
                   </div>
                 </div>
 
-                {/* Member Combo Switch */}
+                {/* Member Combo / Tiered Package Switch */}
                 <label
                   className="flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 cursor-pointer"
                   style={{
@@ -995,13 +1178,13 @@ export function BookingSection({
                   <div>
                     <div className="text-xs font-semibold">
                       {locale === 'vi'
-                        ? 'Áp dụng ưu đãi Lumina Member Combo (-15%)'
-                        : 'Apply Lumina Member Combo (-15%)'}
+                        ? 'Ưu đãi Gói Liệu Trình VIP (-10% cho 2+, -15% cho 3+)'
+                        : 'VIP Package Tier Discount (-10% for 2+, -15% for 3+)'}
                     </div>
                     <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
                       {locale === 'vi'
-                        ? 'Tự động kích hoạt khi chọn từ 2 phác đồ trở lên'
-                        : 'Automatically active with 2 or more treatments'}
+                        ? 'Tự động tính theo số dịch vụ & số buổi điều trị đã chọn'
+                        : 'Automatically scaled by selected treatments & sessions'}
                     </div>
                   </div>
                   <input
@@ -1011,6 +1194,39 @@ export function BookingSection({
                     className="h-4 w-4 accent-[#2E5B4C]"
                   />
                 </label>
+
+                {/* 0% Installment Term Selector */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold">
+                      {locale === 'vi' ? 'Trả góp 0% y khoa' : '0% Medical Installment'}
+                    </span>
+                    <span className="font-mono-tech text-[10.5px]" style={{ color: 'var(--accent-strong)' }}>
+                      {formatCurrency(installmentPreview.monthlyVnd, currency)}/
+                      {locale === 'vi' ? 'tháng' : 'mo'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {INSTALLMENT_TERMS.map((term) => {
+                      const picked = installmentMonths === term;
+                      return (
+                        <button
+                          key={term}
+                          type="button"
+                          onClick={() => onChangeInstallmentMonths(term)}
+                          className="rounded-xl border py-1.5 px-2 font-mono-tech text-[11px] font-semibold cursor-pointer transition-colors"
+                          style={{
+                            backgroundColor: picked ? 'var(--ink)' : 'var(--surface-elevated)',
+                            color: picked ? 'var(--bg)' : 'var(--ink-secondary)',
+                            borderColor: picked ? 'var(--ink)' : 'var(--border)',
+                          }}
+                        >
+                          {term} {locale === 'vi' ? 'Tháng · 0%' : 'Mo · 0%'}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
 
                 {/* Pricing Summary */}
                 <div
@@ -1030,7 +1246,13 @@ export function BookingSection({
                   </div>
                   <div className="flex justify-between">
                     <span style={{ color: 'var(--sage)' }}>
-                      {locale === 'vi' ? 'Ưu đãi Member Combo' : 'Member Combo (-15%)'}
+                      {pricing.discountRate > 0
+                        ? locale === 'vi'
+                          ? `Ưu đãi gói VIP (-${Math.round(pricing.discountRate * 100)}%)`
+                          : `VIP Package (-${Math.round(pricing.discountRate * 100)}%)`
+                        : locale === 'vi'
+                        ? 'Ưu đãi gói VIP (0%)'
+                        : 'VIP Package (0%)'}
                     </span>
                     <span className="font-mono-tech font-semibold" style={{ color: 'var(--sage)' }}>
                       -{formatCurrency(pricing.discountVnd, currency)}
@@ -1042,6 +1264,14 @@ export function BookingSection({
                     </span>
                     <span className="font-mono-tech font-semibold" style={{ color: 'var(--sage)' }}>
                       {locale === 'vi' ? '0 VNĐ' : '$0'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span style={{ color: 'var(--ink-muted)' }}>
+                      {locale === 'vi' ? 'Cọc VietQR giữ suất (10%)' : 'VietQR Deposit (10%)'}
+                    </span>
+                    <span className="font-mono-tech font-semibold" style={{ color: 'var(--accent-strong)' }}>
+                      {formatCurrency(pricing.depositVnd, currency)}
                     </span>
                   </div>
                   <div

@@ -5,6 +5,7 @@ import type {
   ConfirmedAppointment,
   Currency,
   Locale,
+  PackagePricingResult,
   ScheduleDay,
   TimeSlot,
 } from '../types/clinical';
@@ -180,7 +181,8 @@ export function validatePatientContact(name: string, phone: string): {
 
 export function createAppointmentBooking(
   request: AppointmentRequest,
-  bookedRecords: BookedSlotRecord[]
+  bookedRecords: BookedSlotRecord[],
+  pricingOverride?: PackagePricingResult
 ): { ok: true; appointment: ConfirmedAppointment; record: BookedSlotRecord } | { ok: false; error: string } {
   const contactCheck = validatePatientContact(request.patientName, request.patientPhone);
   if (!contactCheck.valid) {
@@ -208,7 +210,8 @@ export function createAppointmentBooking(
     return { ok: false, error: 'treatment_required' };
   }
 
-  const pricing = calculatePackagePricing(selectedTreatments, request.memberComboApplied);
+  const pricing =
+    pricingOverride ?? calculatePackagePricing(selectedTreatments, request.memberComboApplied);
   const seed = `${request.branchId}|${request.doctorId}|${request.dateIso}|${request.time}|${request.patientPhone.trim()}`;
   const bookingCode = generateBookingCode(seed);
 
@@ -237,6 +240,7 @@ export function createAppointmentBooking(
 
 function escapeIcsText(value: string): string {
   return value
+    .replace(/\r/g, '')
     .replace(/\\/g, '\\\\')
     .replace(/\n/g, '\\n')
     .replace(/,/g, '\\,')
@@ -338,12 +342,15 @@ export function buildVipPassText(
     ),
     '------------------------------------------------------------',
     `SUBTOTAL       : ${formatCurrency(appointment.pricing.subtotalVnd, currency)}`,
-    `MEMBER SAVINGS : ${
+    `PACKAGE SAVINGS: ${
       appointment.pricing.memberComboApplied
-        ? `-${formatCurrency(appointment.pricing.discountVnd, currency)} (-15%)`
+        ? `-${formatCurrency(appointment.pricing.discountVnd, currency)} (-${Math.round(
+            appointment.pricing.discountRate * 100
+          )}%)`
         : formatCurrency(0, currency)
     }`,
     `TOTAL ESTIMATE : ${formatCurrency(appointment.pricing.finalVnd, currency)}`,
+    `VIETQR DEPOSIT : ${formatCurrency(appointment.pricing.depositVnd, currency)} (Techcombank 19077742964012 - TRUONG VAN TINH)`,
     'VIP PERK       : 3D iTero Element 5D Scan (0 VND / Complimentary)',
     'CONCIERGE      : Hotline & Zalo 0931 467 024',
     '============================================================',
