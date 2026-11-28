@@ -103,7 +103,7 @@ export function Footer({ locale }: FooterProps) {
           style={{ color: 'var(--ink-muted)' }}
         >
           <div>
-            &copy; 2026 LUMINA Dental &amp; Aesthetic MedSpa.{' '}
+            &copy; 2026 LUMINA Dental &amp; Aesthetic MedSpa v5.0.{' '}
             {locale === 'vi'
               ? 'Hệ thống quản trị đặt lịch & hồ sơ y khoa số.'
               : 'Digital Clinical Concierge & Scheduling Suite.'}

@@ -77,7 +77,7 @@ export function Header({
                 className="font-mono-tech text-[9px] sm:text-[9.5px] uppercase tracking-[0.16em] sm:tracking-[0.2em] mt-1 whitespace-nowrap"
                 style={{ color: 'var(--ink-muted)' }}
               >
-                {locale === 'vi' ? 'ZÜRICH · MEDSPA' : 'SWISS MEDSPA'}
+                {locale === 'vi' ? 'ZÜRICH · MEDSPA v5.0' : 'SWISS MEDSPA v5.0'}
               </span>
             </span>
           </button>

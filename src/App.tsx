@@ -367,8 +367,17 @@ export function App() {
         <main className="flex-1">
           <HeroSection
             locale={locale}
+            theme={theme}
             onBookNow={() => scrollToSection('booking')}
             onStartDiagnostic={() => scrollToSection('roadmap')}
+            onLockSuiteSlot={(treatmentId, doctorId) => {
+              setSelectedTreatmentIds((prev) =>
+                prev.includes(treatmentId) ? prev : [treatmentId, ...prev]
+              );
+              setSelectedDoctorId(doctorId);
+              setActivePassCode(null);
+              scrollToSection('booking');
+            }}
           />
 
           <TreatmentCatalog

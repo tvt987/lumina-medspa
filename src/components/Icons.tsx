@@ -282,3 +282,52 @@ export function BuildingSuiteIcon(props: IconProps) {
     </svg>
   );
 }
+
+export function CrosshairTargetIcon(props: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true" {...props}>
+      <circle cx="12" cy="12" r="7.5" />
+      <circle cx="12" cy="12" r="2.2" />
+      <path d="M12 2.5V6M12 18V21.5M2.5 12H6M18 12H21.5" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function CryoSnowflakeIcon(props: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true" {...props}>
+      <path d="M12 3V21M4.2 7.5L19.8 16.5M19.8 7.5L4.2 16.5" strokeLinecap="round" />
+      <path d="M9.8 5.2L12 7.2L14.2 5.2M9.8 18.8L12 16.8L14.2 18.8M6.2 10.6L8.2 9.8L7.4 7.4M17.8 13.4L15.8 14.2L16.6 16.6" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+export function LaserBeamIcon(props: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true" {...props}>
+      <path d="M13 3L5.5 13.5H12L11 21L18.5 10.5H12L13 3Z" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+export function SuiteLockIcon(props: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true" {...props}>
+      <rect x="4.5" y="10.5" width="15" height="10" rx="2.5" />
+      <path d="M8 10.5V7.5A4 4 0 0 1 16 7.5V10.5" strokeLinecap="round" />
+      <circle cx="12" cy="15.5" r="1.4" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export const LockSlotIcon = SuiteLockIcon;
+
+export function CameraOrbitIcon(props: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true" {...props}>
+      <ellipse cx="12" cy="12" rx="9" ry="4.2" />
+      <path d="M12 3.5V20.5" strokeLinecap="round" strokeDasharray="2 2.5" />
+      <circle cx="12" cy="12" r="2.2" />
+    </svg>
+  );
+}
