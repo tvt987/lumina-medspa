@@ -11,6 +11,14 @@ import {
   type FacialZoneId,
   type LaserCalibrationResult,
 } from '../engines/dermalLaser3dEngine';
+import {
+  STUDIO_EVENTS,
+  clampFrameDelta,
+  createFpsTelemetryTracker,
+  createRafLifecycleController,
+  resolveMotionScale,
+  smoothExpAlpha,
+} from '../engines/studioRuntime';
 import type { Locale, Theme } from '../types/clinical';
 import {
   AlertTriangleIcon,
@@ -236,13 +244,21 @@ export function DermalLaser3DStage({
   onChangeCameraMode,
 }: DermalLaser3DStageProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const stageRootRef = useRef<HTMLDivElement | null>(null);
   const [webglError, setWebglError] = useState(false);
+  const [simPaused, setSimPaused] = useState(false);
 
   // Refs synced into the 60fps Three.js loop without restarting the WebGL context
   const calibrationRef = useRef(calibration);
   const cameraModeRef = useRef(cameraMode);
   const themeRef = useRef(theme);
   const onSelectZoneRef = useRef(onSelectZone);
+  const onChangeCameraModeRef = useRef(onChangeCameraMode);
+  const simPausedRef = useRef(false);
+  const reducedMotionRef = useRef(false);
+  const fpsTextRef = useRef<HTMLSpanElement | null>(null);
+  const fpsDotRef = useRef<HTMLSpanElement | null>(null);
+  const resetOrbitRef = useRef<(() => void) | null>(null);
 
   const pulseStateRef = useRef({
     lastPulseId: pulseTriggerId,
@@ -280,6 +296,20 @@ export function DermalLaser3DStage({
   useEffect(() => {
     onSelectZoneRef.current = onSelectZone;
   }, [onSelectZone]);
+
+  useEffect(() => {
+    onChangeCameraModeRef.current = onChangeCameraMode;
+  }, [onChangeCameraMode]);
+
+  useEffect(() => {
+    simPausedRef.current = simPaused;
+    if (fpsTextRef.current && simPaused) {
+      fpsTextRef.current.textContent = locale === 'vi' ? 'TẠM DỪNG' : 'PAUSED';
+    }
+    if (fpsDotRef.current) {
+      fpsDotRef.current.style.backgroundColor = simPaused ? 'var(--accent)' : 'var(--sage)';
+    }
+  }, [simPaused, locale]);
 
   useEffect(() => {
     if (pulseTriggerId > pulseStateRef.current.lastPulseId) {
@@ -1153,11 +1183,15 @@ export function DermalLaser3DStage({
     resizeObserver.observe(container);
 
     // =========================================================================
-    // 5. 60FPS ANIMATION & CLINICAL PHOTOBIOLOGY RENDER LOOP
+    // 5. 60/120HZ DETERMINISTIC ANIMATION & ZERO-WASTE rAF LIFECYCLE LOOP
     // =========================================================================
     let rafId = 0;
     let lastTimeMs = performance.now();
+    let simElapsedSec = 0;
     let activeThemeDark = initialDark;
+    const lifecycle = createRafLifecycleController(!document.hidden, true);
+    const fpsTracker = createFpsTelemetryTracker(500);
+
     const tmpWorldPos = new THREE.Vector3();
     const tmpWorldNormal = new THREE.Vector3();
     const tmpAimPos = new THREE.Vector3();
@@ -1165,17 +1199,65 @@ export function DermalLaser3DStage({
     const tmpRearWorld = new THREE.Vector3();
     const tmpMid1 = new THREE.Vector3();
     const tmpMid2 = new THREE.Vector3();
+    const tmpBaseOffset = new THREE.Vector3();
+    const tmpSpherical = new THREE.Spherical();
+    const tmpAimDir = new THREE.Vector3();
+    const tmpAimBias = new THREE.Vector3(0.42, 0.14, 0.22);
+    const tmpMidOffset1 = new THREE.Vector3(0.28, 0.22, 0.16);
+    const tmpMidOffset2 = new THREE.Vector3(0.14, 0.32, -0.14);
     const boomAnchor = new THREE.Vector3(1.12, 2.35, -0.78);
     const beamColor = new THREE.Color();
     const glowColor = new THREE.Color();
+    const melaninTargetColor = new THREE.Color();
     const normalMatrix = new THREE.Matrix3();
     let umbilicalFrameCounter = 0;
 
+    // Respect OS prefers-reduced-motion dynamically
+    const motionMql =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)')
+        : null;
+    reducedMotionRef.current = motionMql ? motionMql.matches : false;
+    const handleReducedMotionChange = (ev: MediaQueryListEvent) => {
+      reducedMotionRef.current = ev.matches;
+    };
+    motionMql?.addEventListener?.('change', handleReducedMotionChange);
+
+    // Wire VIP Pro Studio camera reset & play/pause hotkeys
+    resetOrbitRef.current = () => {
+      userOrbitYaw = 0;
+      userOrbitPitch = 0;
+      onChangeCameraModeRef.current('clinical-orbit');
+    };
+    const handleStudioToggleSim = () => {
+      setSimPaused((prev) => !prev);
+    };
+    const handleStudioResetCam = () => {
+      resetOrbitRef.current?.();
+    };
+    window.addEventListener(STUDIO_EVENTS.toggleSim, handleStudioToggleSim);
+    window.addEventListener(STUDIO_EVENTS.resetCamera, handleStudioResetCam);
+
     const animate = (nowMs: number) => {
-      rafId = requestAnimationFrame(animate);
-      const dt = Math.min(0.05, Math.max(0.001, (nowMs - lastTimeMs) / 1000));
+      if (!lifecycle.shouldRun()) {
+        rafId = 0;
+        return;
+      }
+      rafId = window.requestAnimationFrame(animate);
+      const rawFrameMs = nowMs - lastTimeMs;
+      const dt = clampFrameDelta(nowMs, lastTimeMs, 0.05);
       lastTimeMs = nowMs;
-      const elapsedSec = nowMs * 0.001;
+      const motionScale = resolveMotionScale(reducedMotionRef.current, simPausedRef.current);
+      simElapsedSec += dt * motionScale;
+      const elapsedSec = simElapsedSec;
+
+      // Throttled 500ms FPS / Frame-Time telemetry update via DOM ref (0 React re-renders)
+      const fpsSnap = fpsTracker.recordFrame(rawFrameMs, nowMs);
+      if (fpsSnap && fpsTextRef.current && !simPausedRef.current) {
+        fpsTextRef.current.textContent = reducedMotionRef.current
+          ? `${fpsSnap.label} · RM`
+          : fpsSnap.label;
+      }
 
       const cal = calibrationRef.current;
       const mode = cameraModeRef.current;
@@ -1201,11 +1283,12 @@ export function DermalLaser3DStage({
 
       // Advance fractional pulse & thermal guard block animations
       const pState = pulseStateRef.current;
+      const pulseDt = simPausedRef.current ? 0 : dt;
       if (pState.pulseProgress < 1.0) {
-        pState.pulseProgress = Math.min(1.0, pState.pulseProgress + dt / 1.35);
+        pState.pulseProgress = Math.min(1.0, pState.pulseProgress + pulseDt / 1.35);
       }
       if (pState.blockedProgress < 1.0) {
-        pState.blockedProgress = Math.min(1.0, pState.blockedProgress + dt / 1.15);
+        pState.blockedProgress = Math.min(1.0, pState.blockedProgress + pulseDt / 1.15);
       }
       const isPulsing = pState.pulseProgress < 1.0;
       const pulseEnvelope = isPulsing ? Math.sin(pState.pulseProgress * Math.PI) : 0;
@@ -1214,27 +1297,31 @@ export function DermalLaser3DStage({
         ? Math.sin(pState.blockedProgress * Math.PI * 3) * (1 - pState.blockedProgress)
         : 0;
 
-      // Subtle breathing turntable presence on bust (pauses gently in X-Ray mode)
-      bustRoot.rotation.y =
-        BUST_ROT_Y + Math.sin(elapsedSec * 0.42) * (mode === 'dermal-xray' ? 0.01 : 0.045);
+      // Subtle breathing turntable presence on bust (steady under reduced motion)
+      const swayAmp = reducedMotionRef.current
+        ? 0
+        : mode === 'dermal-xray'
+        ? 0.01
+        : 0.045;
+      bustRoot.rotation.y = BUST_ROT_Y + Math.sin(elapsedSec * 0.42) * swayAmp;
 
-      // Update camera smoothly toward active preset + user orbit offset
+      // Update camera smoothly toward active preset + user orbit offset (frame-rate-independent)
       const preset = CAMERA_PRESETS[mode];
       desiredCamTarget.set(...preset.target);
-      const baseOffset = new THREE.Vector3(
+      tmpBaseOffset.set(
         preset.pos[0] - preset.target[0],
         preset.pos[1] - preset.target[1],
         preset.pos[2] - preset.target[2]
       );
       if (userOrbitYaw !== 0 || userOrbitPitch !== 0) {
-        const spherical = new THREE.Spherical().setFromVector3(baseOffset);
-        spherical.theta += userOrbitYaw;
-        spherical.phi = Math.max(0.75, Math.min(2.05, spherical.phi + userOrbitPitch));
-        baseOffset.setFromSpherical(spherical);
+        tmpSpherical.setFromVector3(tmpBaseOffset);
+        tmpSpherical.theta += userOrbitYaw;
+        tmpSpherical.phi = Math.max(0.75, Math.min(2.05, tmpSpherical.phi + userOrbitPitch));
+        tmpBaseOffset.setFromSpherical(tmpSpherical);
       }
-      desiredCamPos.copy(desiredCamTarget).add(baseOffset);
+      desiredCamPos.copy(desiredCamTarget).add(tmpBaseOffset);
 
-      const camSmooth = 1 - Math.exp(-6.2 * dt);
+      const camSmooth = smoothExpAlpha(6.2, dt);
       currentCamPos.lerp(desiredCamPos, camSmooth);
       currentCamTarget.lerp(desiredCamTarget, camSmooth);
       camera.position.copy(currentCamPos);
@@ -1274,16 +1361,13 @@ export function DermalLaser3DStage({
       }
 
       // Smoothly glide the articulated 3D Swiss Sapphire Laser Handpiece to target zone
-      const hpSmooth = 1 - Math.exp(-7.5 * dt);
+      const hpSmooth = smoothExpAlpha(7.5, dt);
       smoothAimTarget.lerp(tmpWorldPos, hpSmooth);
       smoothAimNormal.lerp(tmpWorldNormal, hpSmooth).normalize();
 
       // Ergonomic clinical aim axis slightly angled right/upward so it never blocks face symmetry
-      const aimDir = smoothAimNormal
-        .clone()
-        .add(new THREE.Vector3(0.42, 0.14, 0.22))
-        .normalize();
-      tmpAimPos.copy(smoothAimTarget).addScaledVector(aimDir, HANDPIECE_STANDOFF);
+      tmpAimDir.copy(smoothAimNormal).add(tmpAimBias).normalize();
+      tmpAimPos.copy(smoothAimTarget).addScaledVector(tmpAimDir, HANDPIECE_STANDOFF);
       smoothHandpiecePos.lerp(tmpAimPos, hpSmooth);
 
       handpieceGroup.position.copy(smoothHandpiecePos);
@@ -1372,8 +1456,8 @@ export function DermalLaser3DStage({
       if (umbilicalFrameCounter % 2 === 0) {
         handpieceGroup.updateMatrixWorld(true);
         tmpRearWorld.set(0, 0, 0.95).applyMatrix4(handpieceGroup.matrixWorld);
-        tmpMid1.lerpVectors(tmpRearWorld, boomAnchor, 0.34).add(new THREE.Vector3(0.28, 0.22, 0.16));
-        tmpMid2.lerpVectors(tmpRearWorld, boomAnchor, 0.72).add(new THREE.Vector3(0.14, 0.32, -0.14));
+        tmpMid1.lerpVectors(tmpRearWorld, boomAnchor, 0.34).add(tmpMidOffset1);
+        tmpMid2.lerpVectors(tmpRearWorld, boomAnchor, 0.72).add(tmpMidOffset2);
         umbilicalCurve.points[0].copy(tmpRearWorld);
         umbilicalCurve.points[1].copy(tmpMid1);
         umbilicalCurve.points[2].copy(tmpMid2);
@@ -1387,7 +1471,8 @@ export function DermalLaser3DStage({
       // =======================================================================
       // Update 3D Translucent Multi-Layer Skin Strata Cutaway Slab
       // =======================================================================
-      epidermisMat.color.lerp(new THREE.Color(cal.epidermalMelaninHex), 1 - Math.exp(-8 * dt));
+      melaninTargetColor.set(cal.epidermalMelaninHex);
+      epidermisMat.color.lerp(melaninTargetColor, smoothExpAlpha(8, dt));
       melaninGranuleMat.opacity = 0.2 + (cal.fitzpatrick / 6) * 0.65;
       cryoSurfaceMat.opacity = cal.cryogenOn
         ? 0.26 + (isPulsing && pState.pulseWithCryogen ? pulseEnvelope * 0.45 : 0)
@@ -1538,10 +1623,62 @@ export function DermalLaser3DStage({
       }
     };
 
-    rafId = requestAnimationFrame(animate);
+    const startLoop = () => {
+      if (!lifecycle.shouldRun() || rafId !== 0) return;
+      lastTimeMs = performance.now();
+      fpsTracker.reset(lastTimeMs);
+      rafId = window.requestAnimationFrame(animate);
+    };
+
+    const stopLoop = () => {
+      if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      if (fpsTextRef.current && !lifecycle.shouldRun()) {
+        fpsTextRef.current.textContent = 'IDLE · 0% GPU';
+      }
+    };
+
+    const syncLoopState = () => {
+      if (lifecycle.shouldRun()) {
+        startLoop();
+      } else {
+        stopLoop();
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      lifecycle.setTabVisible(!document.hidden);
+      syncLoopState();
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    let intersectionObserver: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== 'undefined') {
+      intersectionObserver = new IntersectionObserver(
+        (entries) => {
+          const entry = entries[0];
+          if (!entry) return;
+          lifecycle.setInViewport(entry.isIntersecting);
+          syncLoopState();
+        },
+        { threshold: 0.05 }
+      );
+      intersectionObserver.observe(stageRootRef.current ?? container);
+    }
+
+    syncLoopState();
 
     return () => {
-      cancelAnimationFrame(rafId);
+      lifecycle.markDisposed();
+      stopLoop();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      intersectionObserver?.disconnect();
+      motionMql?.removeEventListener?.('change', handleReducedMotionChange);
+      window.removeEventListener(STUDIO_EVENTS.toggleSim, handleStudioToggleSim);
+      window.removeEventListener(STUDIO_EVENTS.resetCamera, handleStudioResetCam);
+      resetOrbitRef.current = null;
       resizeObserver.disconnect();
       renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
       window.removeEventListener('pointermove', handlePointerMove);
@@ -1613,6 +1750,7 @@ export function DermalLaser3DStage({
 
   return (
     <div
+      ref={stageRootRef}
       data-testid="dermal-laser-3d-stage"
       className="relative overflow-hidden rounded-2xl border select-none"
       style={{
@@ -1669,8 +1807,52 @@ export function DermalLaser3DStage({
           })}
         </div>
 
-        {/* Top-Right Status Pill */}
-        <div className="pointer-events-auto flex items-center gap-2">
+        {/* Top-Right Status Pill + Wave 9 Live FPS / Frame-Time Telemetry Pill */}
+        <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 sm:gap-2">
+          <div
+            data-testid="stage-fps-pill"
+            className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 backdrop-blur-md font-mono-tech text-[10px] font-semibold tracking-[0.08em]"
+            style={{
+              backgroundColor: theme === 'dark' ? 'rgba(24, 22, 20, 0.84)' : 'rgba(255, 253, 250, 0.88)',
+              borderColor: 'var(--border-strong)',
+              color: 'var(--ink-secondary)',
+            }}
+            title={locale === 'vi' ? 'Nhấn Space để tạm dừng · R để đặt lại góc quay' : 'Space: Pause/Play · R: Reset Camera'}
+          >
+            <span
+              ref={fpsDotRef}
+              className="h-1.5 w-1.5 rounded-full shrink-0"
+              style={{ backgroundColor: simPaused ? 'var(--accent)' : 'var(--sage)' }}
+            />
+            <span ref={fpsTextRef}>60 FPS · 16.7ms</span>
+            <button
+              type="button"
+              data-testid="stage-toggle-sim"
+              onClick={() => setSimPaused((p) => !p)}
+              aria-label={simPaused ? 'Resume 3D simulation' : 'Pause 3D simulation'}
+              className="ml-0.5 rounded px-1 py-0.2 border text-[9px] uppercase cursor-pointer transition-colors"
+              style={{
+                borderColor: 'var(--border)',
+                color: 'var(--ink)',
+              }}
+            >
+              {simPaused ? (locale === 'vi' ? 'Chạy' : 'Play') : (locale === 'vi' ? 'Dừng' : 'Pause')}
+            </button>
+            <button
+              type="button"
+              data-testid="stage-reset-camera"
+              onClick={() => resetOrbitRef.current?.()}
+              aria-label={locale === 'vi' ? 'Đặt lại camera 3D (R)' : 'Reset 3D camera (R)'}
+              className="rounded px-1 py-0.2 border text-[9px] uppercase cursor-pointer transition-colors"
+              style={{
+                borderColor: 'var(--border)',
+                color: 'var(--accent-strong)',
+              }}
+            >
+              R
+            </button>
+          </div>
+
           <div
             data-testid="erythema-risk-badge"
             className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 backdrop-blur-md font-mono-tech text-[10px] font-semibold tracking-[0.12em] uppercase"

@@ -222,6 +222,8 @@ export function TreatmentCatalog({
                       alt={treatment.name[locale]}
                       width={960}
                       height={720}
+                      loading="lazy"
+                      decoding="async"
                       style={{ objectPosition: treatment.imageObjectPosition ?? '50% 50%' }}
                       className="h-full w-full object-cover transition-transform duration-700 group-hover:scale-105"
                     />

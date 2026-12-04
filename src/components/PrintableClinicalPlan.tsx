@@ -352,6 +352,7 @@ export function PrintableClinicalPlan({
               alt={`Techcombank VietQR ${vietQr.accountNumber}`}
               width={100}
               height={120}
+              decoding="async"
               className="w-[92px] h-auto shrink-0 rounded border border-[#E2DDD5]"
             />
             <div className="text-[10.5px] leading-relaxed">

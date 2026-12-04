@@ -53,6 +53,8 @@ export function TechnologyAndReviews({ locale }: TechnologyAndReviewsProps) {
                     }
                     width={960}
                     height={720}
+                    loading="lazy"
+                    decoding="async"
                     className="h-full w-full object-cover"
                   />
                   <div
@@ -93,6 +95,8 @@ export function TechnologyAndReviews({ locale }: TechnologyAndReviewsProps) {
                     }
                     width={960}
                     height={720}
+                    loading="lazy"
+                    decoding="async"
                     className="h-full w-full object-cover"
                   />
                 </div>

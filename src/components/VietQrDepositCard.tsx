@@ -103,6 +103,7 @@ export function VietQrDepositCard({
                 width={220}
                 height={264}
                 loading="lazy"
+                decoding="async"
                 onError={() => setImgFailed(true)}
                 className="w-full h-auto block rounded-lg"
               />

@@ -142,6 +142,8 @@ export function BeforeAfterComparator({
                   alt={`${activeCase.title[locale]} — ${locale === 'vi' ? 'Sau điều trị' : 'After treatment'}`}
                   width={960}
                   height={720}
+                  loading="lazy"
+                  decoding="async"
                   draggable={false}
                   style={{
                     filter: activeCase.afterFilter,
@@ -162,6 +164,8 @@ export function BeforeAfterComparator({
                     alt={`${activeCase.title[locale]} — ${locale === 'vi' ? 'Trước điều trị' : 'Before treatment'}`}
                     width={960}
                     height={720}
+                    loading="lazy"
+                    decoding="async"
                     draggable={false}
                     style={{
                       filter: activeCase.beforeFilter,

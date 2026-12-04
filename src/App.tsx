@@ -2,8 +2,13 @@ import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { Footer } from './components/Footer';
 import { Header } from './components/Header';
 import { HeroSection } from './components/HeroSection';
+import { StudioShortcutLegend } from './components/StudioShortcutLegend';
 import { TreatmentCatalog } from './components/TreatmentCatalog';
 import { DOCTORS, TREATMENTS } from './data/clinicalData';
+import {
+  STUDIO_EVENTS,
+  shouldIgnoreKeyboardEvent,
+} from './engines/studioRuntime';
 import {
   cancelVaultAppointment,
   deriveActiveBookedSlots,
@@ -144,6 +149,7 @@ export function App() {
   );
   const [activePassCode, setActivePassCode] = useState<string | null>(null);
   const [printTargetCode, setPrintTargetCode] = useState<string | null>(null);
+  const [shortcutLegendOpen, setShortcutLegendOpen] = useState<boolean>(false);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -174,6 +180,62 @@ export function App() {
   useEffect(() => {
     saveVaultAppointments(vaultAppointments);
   }, [vaultAppointments]);
+
+  // Wave 9 VIP Pro Studio Global Keyboard Shortcuts
+  useEffect(() => {
+    const sectionHotkeys: Record<string, string> = {
+      '1': 'hero',
+      '2': 'treatments',
+      '3': 'roadmap',
+      '4': 'uv-protection-lab',
+      '5': 'booking',
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShortcutLegendOpen((open) => (open ? false : open));
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      if (
+        shouldIgnoreKeyboardEvent(
+          target,
+          e.key,
+          e.ctrlKey || e.metaKey || e.altKey
+        )
+      ) {
+        return;
+      }
+      if (e.key === '?') {
+        e.preventDefault();
+        setShortcutLegendOpen((open) => !open);
+        return;
+      }
+      const mappedSection = sectionHotkeys[e.key];
+      if (mappedSection) {
+        e.preventDefault();
+        const el = document.getElementById(mappedSection);
+        el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        return;
+      }
+      const lower = e.key.toLowerCase();
+      if (e.code === 'Space' || e.key === ' ') {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent(STUDIO_EVENTS.toggleSim));
+        return;
+      }
+      if (lower === 'r') {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent(STUDIO_EVENTS.resetCamera));
+        return;
+      }
+      if (lower === 'l') {
+        e.preventDefault();
+        setLocale((prev) => (prev === 'vi' ? 'en' : 'vi'));
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
 
   const bookedRecords = useMemo(
     () => deriveActiveBookedSlots(vaultAppointments),
@@ -361,6 +423,7 @@ export function App() {
           onToggleTheme={() =>
             setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))
           }
+          onToggleShortcuts={() => setShortcutLegendOpen((prev) => !prev)}
           onNavigate={scrollToSection}
         />
 
@@ -482,6 +545,12 @@ export function App() {
 
         <Footer locale={locale} />
       </div>
+
+      <StudioShortcutLegend
+        open={shortcutLegendOpen}
+        locale={locale}
+        onClose={() => setShortcutLegendOpen(false)}
+      />
 
       {/* Formal Printable A4 Clinical Treatment Plan & VIP Pass (@media print) */}
       <Suspense fallback={null}>

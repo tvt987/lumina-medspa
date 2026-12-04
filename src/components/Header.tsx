@@ -17,6 +17,7 @@ interface HeaderProps {
   onToggleLocale: () => void;
   onToggleCurrency: () => void;
   onToggleTheme: () => void;
+  onToggleShortcuts?: () => void;
   onNavigate: (sectionId: string) => void;
 }
 
@@ -29,6 +30,7 @@ export function Header({
   onToggleLocale,
   onToggleCurrency,
   onToggleTheme,
+  onToggleShortcuts,
   onNavigate,
 }: HeaderProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -145,6 +147,25 @@ export function Header({
             >
               {currency === 'VND' ? 'VNĐ' : 'USD'}
             </button>
+
+            {/* Keyboard Shortcuts Legend Pill */}
+            {onToggleShortcuts && (
+              <button
+                type="button"
+                data-testid="shortcut-legend-trigger"
+                onClick={onToggleShortcuts}
+                aria-label={locale === 'vi' ? 'Phím tắt Studio (?)' : 'Studio keyboard shortcuts (?)'}
+                title={locale === 'vi' ? 'Phím tắt Studio (?)' : 'Studio shortcuts (?)'}
+                className="hidden sm:flex h-8 w-8 items-center justify-center rounded-full border font-mono-tech text-xs font-bold transition-colors cursor-pointer"
+                style={{
+                  borderColor: 'var(--border-strong)',
+                  backgroundColor: 'var(--surface)',
+                  color: 'var(--accent-strong)',
+                }}
+              >
+                ?
+              </button>
+            )}
 
             {/* Theme Toggle */}
             <button
