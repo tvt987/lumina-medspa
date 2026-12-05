@@ -54,8 +54,6 @@
 
 @layer base {
   html {
-    scroll-behavior: smooth;
-    overscroll-behavior: contain;
     background-color: var(--bg);
     color: var(--ink);
     font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
@@ -65,11 +63,14 @@
   }
 
   body {
-    overscroll-behavior: contain;
     background-color: var(--bg);
     color: var(--ink);
     overflow-x: clip;
     transition: background-color 260ms var(--ease-silk), color 260ms var(--ease-silk);
+  }
+
+  .scroll-contain {
+    overscroll-behavior: contain;
   }
 
   ::selection {

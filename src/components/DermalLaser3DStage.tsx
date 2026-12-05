@@ -1540,6 +1540,7 @@ export function DermalLaser3DStage({
     };
 
     const handleWheel = (ev: WheelEvent) => {
+      if (!(ev.ctrlKey || ev.metaKey || ev.altKey)) return;
       ev.preventDefault();
       orbit.targetRadius = Math.max(2.9, Math.min(9.2, orbit.targetRadius + ev.deltaY * 0.003));
     };
