@@ -58,7 +58,7 @@ export function StudioShortcutLegend({
       aria-modal="false"
       aria-label={locale === 'vi' ? 'Phím tắt Lumina Studio' : 'Lumina Studio Keyboard Shortcuts'}
       data-testid="studio-shortcut-legend"
-      className="no-print fixed bottom-4 right-4 z-50 w-[min(92vw,360px)] rounded-2xl border p-4 backdrop-blur-xl"
+      className="no-print fixed bottom-4 right-4 z-50 w-[min(92vw,360px)] rounded-2xl border p-4"
       style={{
         backgroundColor: 'var(--glass)',
         borderColor: 'var(--border-strong)',

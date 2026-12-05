@@ -102,8 +102,8 @@
 
 .swiss-glass {
   background-color: var(--glass);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
+
+
 }
 
 .swiss-hairline {

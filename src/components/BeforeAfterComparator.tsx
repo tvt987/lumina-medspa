@@ -181,7 +181,7 @@ export function BeforeAfterComparator({
 
                 {/* Top Corner Labels */}
                 <div
-                  className="absolute top-3.5 left-3.5 z-20 rounded-full px-3 py-1 backdrop-blur-md border font-mono-tech text-[10.5px] uppercase tracking-[0.14em] text-[#FAF8F4]"
+                  className="absolute top-3.5 left-3.5 z-20 rounded-full px-3 py-1 border font-mono-tech text-[10.5px] uppercase tracking-[0.14em] text-[#FAF8F4]"
                   style={{
                     backgroundColor: 'rgba(17, 16, 15, 0.68)',
                     borderColor: 'rgba(250, 248, 244, 0.24)',
@@ -191,7 +191,7 @@ export function BeforeAfterComparator({
                 </div>
 
                 <div
-                  className="absolute top-3.5 right-3.5 z-20 rounded-full px-3 py-1 backdrop-blur-md border font-mono-tech text-[10.5px] uppercase tracking-[0.14em] text-[#FAF8F4]"
+                  className="absolute top-3.5 right-3.5 z-20 rounded-full px-3 py-1 border font-mono-tech text-[10.5px] uppercase tracking-[0.14em] text-[#FAF8F4]"
                   style={{
                     backgroundColor: 'rgba(46, 91, 76, 0.86)',
                     borderColor: 'rgba(250, 248, 244, 0.26)',

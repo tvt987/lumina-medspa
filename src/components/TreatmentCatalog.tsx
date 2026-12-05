@@ -236,7 +236,7 @@ export function TreatmentCatalog({
                     />
                     <div className="absolute top-3 left-3 flex items-center gap-1.5">
                       <span
-                        className="font-mono-tech text-[10px] uppercase tracking-[0.14em] px-2.5 py-1 rounded-full backdrop-blur-md text-[#FAF8F4] border"
+                        className="font-mono-tech text-[10px] uppercase tracking-[0.14em] px-2.5 py-1 rounded-full text-[#FAF8F4] border"
                         style={{
                           backgroundColor: 'rgba(17, 16, 15, 0.58)',
                           borderColor: 'rgba(250, 248, 244, 0.2)',

@@ -58,7 +58,7 @@ export function TechnologyAndReviews({ locale }: TechnologyAndReviewsProps) {
                     className="h-full w-full object-cover"
                   />
                   <div
-                    className="absolute bottom-3.5 left-3.5 right-3.5 rounded-xl px-4 py-3 backdrop-blur-md border text-[#FAF8F4] flex items-center justify-between gap-3"
+                    className="absolute bottom-3.5 left-3.5 right-3.5 rounded-xl px-4 py-3 border text-[#FAF8F4] flex items-center justify-between gap-3"
                     style={{
                       backgroundColor: 'rgba(17, 16, 15, 0.64)',
                       borderColor: 'rgba(250, 248, 244, 0.2)',
