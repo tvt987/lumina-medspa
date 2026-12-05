@@ -320,3 +320,47 @@ public sealed record ClinicCapacityRoiResponse(
     CapacityHealthStatus HealthStatus,
     string BottleneckAdvisory,
     IReadOnlyList<CapExPaybackPoint> CashFlowTimeline);
+
+public sealed record SpectralChromophorePoint(
+    double WavelengthNm,
+    double MelaninAbsorptionMmInv,
+    double OxyhemoglobinAbsorptionMmInv,
+    double WaterAbsorptionMmInv,
+    double ReducedScatteringMmInv,
+    double CompositeAbsorptionMmInv,
+    double DiffusionPenetrationDepthMm);
+
+public sealed record ArrheniusResult(
+    double TemperatureC,
+    double TemperatureK,
+    double DwellSeconds,
+    double Omega,
+    bool ExceedsSafetyLimit);
+
+public sealed record LaserCalibrationRequest(
+    string ZoneId,
+    int Fitzpatrick,
+    int WavelengthNm,
+    double FluenceJcm2,
+    bool CryogenOn);
+
+public sealed record LaserCalibrationResponse(
+    string ZoneId,
+    int Fitzpatrick,
+    int WavelengthNm,
+    double FluenceJcm2,
+    bool CryogenOn,
+    double FitzpatrickSafetyFactor,
+    double SafeFluenceCeilingJcm2,
+    double DiffusionPenetrationDepthMm,
+    double DryEpidermalTempC,
+    double PeakEpidermalTempC,
+    double CryogenProtectionMarginC,
+    double ArrheniusOmegaEpi,
+    bool ArrheniusInterlockBlocked,
+    bool InterlockBlocked,
+    string ErythemaRisk);
+
+public sealed record ChromophoreSpectrumResponse(
+    int Fitzpatrick,
+    IReadOnlyList<SpectralChromophorePoint> Points);

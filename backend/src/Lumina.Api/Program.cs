@@ -16,6 +16,7 @@ builder.Services.AddSingleton<ClinicalProtocolPlanner>();
 builder.Services.AddSingleton<AppointmentSchedulingService>();
 builder.Services.AddSingleton<UvProtectionService>();
 builder.Services.AddSingleton<ClinicCapacityService>();
+builder.Services.AddSingleton<DermalPhotobiologyService>();
 
 builder.Services.AddCors(options =>
 {
@@ -168,6 +169,38 @@ v1.MapPost("/clinic/capacity-roi", (ClinicCapacityRoiRequest request, ClinicCapa
     return Results.Ok(roi);
 })
 .WithName("CalculateClinicCapacityRoi");
+
+v1.MapPost("/clinical/laser-calibrate", (LaserCalibrationRequest request, DermalPhotobiologyService photoService) =>
+{
+    if (!DermalPhotobiologyService.TryValidate(request, out var errorDetail))
+    {
+        return Results.Problem(
+            title: "Invalid laser calibration parameters",
+            detail: errorDetail,
+            statusCode: StatusCodes.Status400BadRequest,
+            type: "https://lumina-medspa.ch/errors/invalid-laser-calibration-input");
+    }
+
+    var result = photoService.ComputeCalibration(request);
+    return Results.Ok(result);
+})
+.WithName("CalibrateDermalLaser");
+
+v1.MapGet("/clinical/chromophore-spectrum", (int? fitzpatrick, DermalPhotobiologyService photoService) =>
+{
+    var fitz = fitzpatrick ?? 3;
+    if (fitz < 1 || fitz > 6)
+    {
+        return Results.Problem(
+            title: "Invalid Fitzpatrick phototype",
+            detail: "Fitzpatrick must be between 1 and 6.",
+            statusCode: StatusCodes.Status400BadRequest,
+            type: "https://lumina-medspa.ch/errors/invalid-fitzpatrick");
+    }
+
+    return Results.Ok(photoService.GenerateChromophoreSpectrum(fitz));
+})
+.WithName("GetChromophoreSpectrum");
 
 app.Run();
 

@@ -94,19 +94,22 @@ describe('Wave 9 VIP Pro Ultra — Studio Runtime & 60/120Hz Smoothness', () => 
     expect(shouldIgnoreKeyboardEvent({ tagName: 'BODY' }, '?', false)).toBe(false);
   });
 
-  it('enforces Wave 9 rAF visibilitychange + IntersectionObserver + reduced-motion + FPS pill in 3D stage', () => {
+  it('enforces Wave 9+11 rAF visibilitychange + IntersectionObserver + reduced-motion + FPS pill in 3D stage & runtime', () => {
     const stageEntry = Object.entries(SOURCE_MODULES).find(([file]) =>
       file.endsWith('DermalLaser3DStage.tsx')
     );
-    const stageSrc = stageEntry?.[1] ?? '';
-    expect(stageSrc).toContain('visibilitychange');
-    expect(stageSrc).toContain('document.hidden');
-    expect(stageSrc).toContain('IntersectionObserver');
-    expect(stageSrc).toContain('threshold: 0.05');
-    expect(stageSrc).toContain('prefers-reduced-motion: reduce');
-    expect(stageSrc).toContain('createFpsTelemetryTracker(500)');
-    expect(stageSrc).toContain('stage-fps-pill');
-    expect(stageSrc).toContain('Math.min(window.devicePixelRatio || 1, 2)');
+    const runtimeEntry = Object.entries(SOURCE_MODULES).find(([file]) =>
+      file.endsWith('studioStageRuntime.ts')
+    );
+    const combinedSrc = `${stageEntry?.[1] ?? ''}\n${runtimeEntry?.[1] ?? ''}`;
+    expect(combinedSrc).toContain('visibilitychange');
+    expect(combinedSrc).toContain('document.hidden');
+    expect(combinedSrc).toContain('IntersectionObserver');
+    expect(combinedSrc).toContain('threshold: 0.05');
+    expect(combinedSrc).toContain('prefers-reduced-motion: reduce');
+    expect(combinedSrc).toContain('createFpsTelemetryTracker(500)');
+    expect(combinedSrc).toContain('stage-fps-pill');
+    expect(combinedSrc).toContain('Math.min(window.devicePixelRatio || 1, 2)');
   });
 
   it('enforces Wave 9 CSS smoothness rules & zero unsafe-eval CSP', async () => {

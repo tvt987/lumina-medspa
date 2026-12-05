@@ -1,6 +1,7 @@
 import { Suspense, lazy, useMemo, useState } from 'react';
 import {
   FACIAL_TREATMENT_ZONES,
+  HISTOLOGICAL_STRATA_42MM,
   LASER_WAVELENGTH_LIST,
   LASER_WAVELENGTH_PROFILES,
   computeAutoCalibratedParams,
@@ -8,29 +9,40 @@ import {
   type CameraMode3D,
   type FacialZoneId,
   type FitzpatrickLevel,
+  type HistologicalStratumId,
   type LaserWavelengthNm,
 } from '../engines/dermalLaser3dEngine';
-import type { Locale, Theme } from '../types/clinical';
+import type { Currency, Locale, Theme } from '../types/clinical';
 import {
-  AlertTriangleIcon,
-  ArrowRightIcon,
+  ClinicalFacialZoneMap,
+  CollagenWeekScrubber,
+  ProtocolComparatorDrawer,
+  SpectralChromophoreLab,
+} from './ClinicalInspectorWidgets';
+import {
   CameraOrbitIcon,
   CryoSnowflakeIcon,
-  LayersIcon,
   LaserBeamIcon,
+  LayersIcon,
   LockSlotIcon,
+  MoonIcon,
   Scan3DIcon,
   ShieldCheckIcon,
-  SparkleDiamondIcon,
+  SunIcon,
 } from './Icons';
 
 const DermalLaser3DStage = lazy(() => import('./DermalLaser3DStage'));
 
+type InspectorTab = 'laser' | 'spectrum' | 'roadmap' | 'compare';
+
 interface HeroSectionProps {
   locale: Locale;
+  currency: Currency;
   theme: Theme;
+  onToggleTheme: () => void;
   onBookNow: () => void;
   onStartDiagnostic: () => void;
+  onPrintPlan: () => void;
   onLockSuiteSlot?: (treatmentId: string, doctorId: string) => void;
 }
 
@@ -43,25 +55,49 @@ const FITZ_LEVELS: readonly { level: FitzpatrickLevel; roman: string }[] = [
   { level: 6, roman: 'VI' },
 ];
 
+function triggerJsonDownload(filename: string, payload: unknown): void {
+  const blob = new Blob([JSON.stringify(payload, null, 2)], {
+    type: 'application/json;charset=utf-8',
+  });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  URL.revokeObjectURL(url);
+}
+
 export function HeroSection({
   locale,
+  currency,
   theme,
+  onToggleTheme,
   onBookNow,
   onStartDiagnostic,
+  onPrintPlan,
   onLockSuiteSlot,
 }: HeroSectionProps) {
   const [zoneId, setZoneId] = useState<FacialZoneId>('z3-malar-cheek');
   const [fitzpatrick, setFitzpatrick] = useState<FitzpatrickLevel>(3);
   const [wavelengthNm, setWavelengthNm] = useState<LaserWavelengthNm>(755);
   const [fluenceJcm2, setFluenceJcm2] = useState<number>(
-    LASER_WAVELENGTH_PROFILES[755].defaultFluenceJcm2
+    LASER_WAVELENGTH_PROFILES[755].defaultFluenceJcm2,
   );
   const [cryogenOn, setCryogenOn] = useState<boolean>(true);
   const [cameraMode, setCameraMode] = useState<CameraMode3D>('clinical-orbit');
+  const [octCutawayEnabled, setOctCutawayEnabled] = useState<boolean>(false);
+  const [octSliceMm, setOctSliceMm] = useState<number>(1.4);
+  const [roadmapWeek, setRoadmapWeek] = useState<number>(6);
+  const [selectedStratum, setSelectedStratum] = useState<HistologicalStratumId>('reticular-collagen');
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('laser');
+  const [inspectorCollapsed, setInspectorCollapsed] = useState<boolean>(false);
   const [pulseCount, setPulseCount] = useState<number>(0);
   const [pulseTriggerId, setPulseTriggerId] = useState<number>(0);
   const [blockedFlashId, setBlockedFlashId] = useState<number>(0);
   const [suiteLockedCode, setSuiteLockedCode] = useState<string | null>(null);
+  const [exportStamp, setExportStamp] = useState<string | null>(null);
 
   const calibration = useMemo(
     () =>
@@ -70,9 +106,9 @@ export function HeroSection({
         fitzpatrick,
         wavelengthNm,
         fluenceJcm2,
-        cryogenOn
+        cryogenOn,
       ),
-    [zoneId, fitzpatrick, wavelengthNm, fluenceJcm2, cryogenOn]
+    [zoneId, fitzpatrick, wavelengthNm, fluenceJcm2, cryogenOn],
   );
 
   const handleSelectZone = (nextId: FacialZoneId) => {
@@ -82,12 +118,22 @@ export function HeroSection({
       const safe = computeAutoCalibratedParams(
         nextId,
         fitzpatrick,
-        nextZone.recommendedWavelengthNm
+        nextZone.recommendedWavelengthNm,
       );
       setWavelengthNm(safe.wavelengthNm);
       setFluenceJcm2(safe.fluenceJcm2);
     }
     setSuiteLockedCode(null);
+  };
+
+  const handleSelectStratum = (stratumId: HistologicalStratumId) => {
+    setSelectedStratum(stratumId);
+    const spec = HISTOLOGICAL_STRATA_42MM.find((s) => s.id === stratumId);
+    if (spec) {
+      const safe = computeAutoCalibratedParams(zoneId, fitzpatrick, spec.recommendedWavelengthNm);
+      setWavelengthNm(safe.wavelengthNm);
+      setFluenceJcm2(safe.fluenceJcm2);
+    }
   };
 
   const handleSelectWavelength = (nextWl: LaserWavelengthNm) => {
@@ -116,491 +162,549 @@ export function HeroSection({
     if (onLockSuiteSlot) {
       onLockSuiteSlot(
         calibration.zone.linkedTreatmentId,
-        calibration.zone.linkedDoctorId
+        calibration.zone.linkedDoctorId,
       );
     } else {
       onBookNow();
     }
   };
 
-  const riskBadgeStyle =
-    calibration.erythemaRisk === 'THERMAL GUARD BLOCK'
-      ? { backgroundColor: 'rgba(185, 28, 28, 0.14)', color: '#B91C1C', borderColor: 'rgba(185, 28, 28, 0.35)' }
-      : calibration.erythemaRisk === 'CAUTION'
-      ? { backgroundColor: 'rgba(180, 83, 9, 0.14)', color: '#B45309', borderColor: 'rgba(180, 83, 9, 0.35)' }
-      : { backgroundColor: 'rgba(5, 150, 105, 0.14)', color: '#047857', borderColor: 'rgba(5, 150, 105, 0.35)' };
+  const handleExportJson = () => {
+    const payload = {
+      schema: 'lumina-clinical-plan-v6',
+      exportedAtIso: new Date().toISOString(),
+      calibrationCode: calibration.calibrationCode,
+      zone: calibration.zone.code,
+      fitzpatrick: calibration.fitzpatrickRoman,
+      wavelengthNm: calibration.wavelength.wavelengthNm,
+      fluenceJcm2: calibration.fluenceJcm2,
+      cryogenOn: calibration.cryogenOn,
+      diffusionDepthMm: calibration.diffusionDepthMm,
+      arrheniusOmegaEpi: calibration.arrheniusOmegaEpi,
+      peakEpidermalTempC: calibration.peakEpidermalTempC,
+      peakDermalTempC: calibration.peakDermalTempC,
+      cryogenProtectionMarginC: calibration.cryogenProtectionMarginC,
+      octSliceMm,
+      roadmapWeek,
+      selectedStratum,
+      pulsesFired: pulseCount,
+    };
+    triggerJsonDownload(`${calibration.calibrationCode.toLowerCase()}.json`, payload);
+    setExportStamp(calibration.calibrationCode);
+  };
+
+  const cameraButtons: ReadonlyArray<{
+    readonly id: CameraMode3D;
+    readonly label: string;
+    readonly icon: React.ReactNode;
+  }> = [
+    {
+      id: 'clinical-orbit',
+      label: locale === 'vi' ? 'Suite 3D' : 'Suite Hero',
+      icon: <CameraOrbitIcon className="h-3.5 w-3.5 shrink-0" />,
+    },
+    {
+      id: 'dermal-xray',
+      label: locale === 'vi' ? 'OCT Macro' : 'OCT Macro',
+      icon: <LayersIcon className="h-3.5 w-3.5 shrink-0" />,
+    },
+    {
+      id: 'collagen-xray',
+      label: locale === 'vi' ? 'X-Ray Sợi' : 'Collagen X-Ray',
+      icon: <Scan3DIcon className="h-3.5 w-3.5 shrink-0" />,
+    },
+    {
+      id: 'side-profile',
+      label: locale === 'vi' ? 'Đầu Laser' : 'Handpiece',
+      icon: <LaserBeamIcon className="h-3.5 w-3.5 shrink-0" />,
+    },
+  ];
+
+  // Concise non-truncating VI / EN tab labels (scrollWidth <= clientWidth guaranteed)
+  const inspectorTabs: ReadonlyArray<{ readonly id: InspectorTab; readonly label: string }> = [
+    { id: 'laser', label: 'Laser' },
+    { id: 'spectrum', label: locale === 'vi' ? 'Phổ' : 'Spectrum' },
+    { id: 'roadmap', label: locale === 'vi' ? '12 Tuần' : '12-Wk' },
+    { id: 'compare', label: locale === 'vi' ? 'So Sánh' : 'Compare' },
+  ];
 
   return (
     <section
       id="hero"
-      className="relative overflow-hidden border-b swiss-hairline"
+      className="relative border-b swiss-hairline overflow-x-clip"
       style={{ backgroundColor: 'var(--bg)' }}
     >
-      <div className="pointer-events-none absolute inset-0 opacity-[0.35] clinical-grid-bg" />
-
-      <div className="relative mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 pt-7 pb-12 lg:pt-10 lg:pb-14">
-        {/* Compact Swiss Editorial Header Row */}
-        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-5 mb-6">
-          <div className="max-w-2xl">
-            <div
-              className="inline-flex items-center gap-2 rounded-full border px-3 py-1 mb-3"
-              style={{
-                borderColor: 'var(--border-strong)',
-                backgroundColor: 'var(--surface)',
-              }}
+      {/* Persistent Full-Bleed Pro Workbench (>= 72% width x >= 740px tall canvas above the fold) */}
+      <div className="mx-auto max-w-[1600px] flex flex-col lg:flex-row lg:h-[calc(100vh-52px)] lg:min-h-[760px] lg:max-h-[900px]">
+        {/* Primary Persistent 3D Dermal OCT Stage + Single Unified 52px Optical Dock */}
+        <div className="flex-1 min-w-0 flex flex-col border-b lg:border-b-0 lg:border-r swiss-hairline">
+          <div className="relative h-[340px] sm:h-[480px] lg:h-auto lg:flex-1 lg:min-h-[680px] w-full overflow-hidden">
+            <Suspense
+              fallback={
+                <div
+                  className="h-full w-full flex flex-col items-center justify-center gap-2 font-mono-tech text-xs"
+                  style={{ backgroundColor: 'var(--surface-muted)', color: 'var(--ink-muted)' }}
+                >
+                  <Scan3DIcon className="h-6 w-6 animate-pulse" />
+                  <span>
+                    {locale === 'vi'
+                      ? 'Đang khởi tạo Phòng OCT Zürich & Lát Cắt Mô Học 4.2mm...'
+                      : 'Initializing Zurich OCT Suite & 4.2mm Living Dermal Twin...'}
+                  </span>
+                </div>
+              }
             >
-              <span
-                className="h-2 w-2 rounded-full"
-                style={{ backgroundColor: 'var(--sage)' }}
+              <DermalLaser3DStage
+                locale={locale}
+                theme={theme}
+                calibration={calibration}
+                cameraMode={cameraMode}
+                octSliceMm={octSliceMm}
+                octCutawayEnabled={octCutawayEnabled}
+                roadmapWeek={roadmapWeek}
+                selectedStratum={selectedStratum}
+                pulseCount={pulseCount}
+                pulseTriggerId={pulseTriggerId}
+                blockedFlashId={blockedFlashId}
+                onSelectStratum={handleSelectStratum}
               />
-              <span
-                className="font-mono-tech text-[10px] uppercase tracking-[0.16em]"
-                style={{ color: 'var(--ink-secondary)' }}
-              >
-                {locale === 'vi'
-                  ? 'LUMINA v5.0 · THREE.JS 3D DERMAL LASER TWIN · ISO-13485'
-                  : 'LUMINA v5.0 · THREE.JS 3D DERMAL LASER TWIN · ISO-13485'}
-              </span>
-            </div>
-
-            <h1 className="font-serif-display text-3xl sm:text-4xl lg:text-[2.85rem] font-medium leading-[1.06] tracking-tight">
-              {locale === 'vi' ? (
-                <>
-                  Hiệu Chuẩn{' '}
-                  <span className="italic font-normal" style={{ color: 'var(--accent-strong)' }}>
-                    Laser 3D
-                  </span>{' '}
-                  &amp; Giải Phẫu Tầng Da Thụy Sĩ
-                </>
-              ) : (
-                <>
-                  Swiss 3D{' '}
-                  <span className="italic font-normal" style={{ color: 'var(--accent-strong)' }}>
-                    Dermal Laser
-                  </span>{' '}
-                  &amp; Aesthetic Calibration Twin
-                </>
-              )}
-            </h1>
+            </Suspense>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={handleLockSuite}
-              className="inline-flex items-center justify-center gap-2 rounded-full px-5 py-2.5 text-xs sm:text-sm font-semibold tracking-wide whitespace-nowrap btn-primary cursor-pointer"
-            >
-              <LockSlotIcon className="h-4 w-4 shrink-0" />
-              <span>
-                {locale === 'vi'
-                  ? `Khóa Phòng Laser (${calibration.zone.suiteCode})`
-                  : `Lock Suite Slot (409)`}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={onStartDiagnostic}
-              className="inline-flex items-center justify-center gap-2 rounded-full px-4 py-2.5 text-xs sm:text-sm font-semibold tracking-wide whitespace-nowrap btn-secondary cursor-pointer"
-            >
-              <SparkleDiamondIcon
-                className="h-4 w-4 shrink-0"
-                style={{ color: 'var(--accent-strong)' }}
+          {/* Single Unified 52px Bottom Optical Control Dock (ZERO duplicate camera switchers!) */}
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 lg:h-[52px] lg:py-0 border-t swiss-hairline"
+            style={{ backgroundColor: 'var(--surface)' }}
+          >
+            {/* Camera Presets */}
+            <div className="flex flex-wrap items-center gap-1">
+              {cameraButtons.map((cam) => {
+                const active = cameraMode === cam.id;
+                return (
+                  <button
+                    key={cam.id}
+                    type="button"
+                    data-testid={`btn-cam-${cam.id}`}
+                    onClick={() => setCameraMode(cam.id)}
+                    className="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 font-mono-tech text-[10px] font-semibold uppercase tracking-[0.06em] transition-colors cursor-pointer whitespace-nowrap"
+                    style={{
+                      backgroundColor: active ? 'var(--ink)' : 'var(--surface-elevated)',
+                      color: active ? 'var(--bg)' : 'var(--ink-secondary)',
+                      borderColor: active ? 'var(--ink)' : 'var(--border-strong)',
+                    }}
+                  >
+                    {cam.icon}
+                    <span>{cam.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Sliding Optical Coherence Tomography Depth Cutaway (0.1 - 3.5mm) */}
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                data-testid="btn-oct-toggle"
+                onClick={() => setOctCutawayEnabled((v) => !v)}
+                className="rounded-full border px-2.5 py-1 font-mono-tech text-[10px] font-semibold uppercase tracking-wide transition-colors cursor-pointer whitespace-nowrap"
+                style={{
+                  backgroundColor: octCutawayEnabled ? 'var(--accent-strong)' : 'var(--surface-elevated)',
+                  color: octCutawayEnabled ? '#FAF8F4' : 'var(--ink-secondary)',
+                  borderColor: octCutawayEnabled ? 'var(--accent-strong)' : 'var(--border-strong)',
+                }}
+              >
+                {locale === 'vi' ? 'Cắt OCT' : 'OCT Slice'} {octSliceMm.toFixed(1)}mm
+              </button>
+
+              <input
+                data-testid="input-oct-slice"
+                type="range"
+                min={0.1}
+                max={3.5}
+                step={0.1}
+                value={octSliceMm}
+                onChange={(e) => {
+                  setOctSliceMm(Number(e.target.value));
+                  if (!octCutawayEnabled) setOctCutawayEnabled(true);
+                }}
+                aria-label="OCT cutaway depth in millimeters"
+                className="w-20 sm:w-24 accent-[var(--accent-strong)] cursor-pointer"
               />
-              <span>{locale === 'vi' ? 'Phác Đồ 12 Tuần' : '12-Wk Protocol'}</span>
-              <ArrowRightIcon className="h-3.5 w-3.5 shrink-0" />
-            </button>
+
+              <button
+                type="button"
+                data-testid="btn-dock-lighting"
+                onClick={onToggleTheme}
+                aria-label="Toggle suite lighting"
+                className="hidden sm:inline-flex items-center gap-1 rounded-full border px-2 py-1 font-mono-tech text-[10px] font-semibold cursor-pointer whitespace-nowrap"
+                style={{
+                  borderColor: 'var(--border-strong)',
+                  backgroundColor: 'var(--surface-elevated)',
+                  color: 'var(--ink-secondary)',
+                }}
+              >
+                {theme === 'light' ? <MoonIcon className="h-3 w-3" /> : <SunIcon className="h-3 w-3" />}
+                <span>
+                  {locale === 'vi'
+                    ? theme === 'light'
+                      ? 'Tối OCT'
+                      : 'Nắng Zürich'
+                    : theme === 'light'
+                    ? 'Darkroom'
+                    : 'Zurich Sun'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="btn-toggle-inspector"
+                onClick={() => setInspectorCollapsed((v) => !v)}
+                className="hidden lg:inline-flex items-center rounded-full border px-2 py-1 font-mono-tech text-[10px] font-semibold cursor-pointer whitespace-nowrap"
+                style={{
+                  borderColor: 'var(--border-strong)',
+                  backgroundColor: 'var(--surface-elevated)',
+                  color: 'var(--ink-secondary)',
+                }}
+              >
+                {inspectorCollapsed
+                  ? locale === 'vi'
+                    ? 'Mở Bảng'
+                    : 'Inspector'
+                  : locale === 'vi'
+                  ? 'Thu Gọn'
+                  : 'Hide Rail'}
+              </button>
+            </div>
           </div>
         </div>
 
-        {/* Main 60fps Three.js 3D Stage + Live Clinical Photobiology Calibration Console */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-          {/* Left 7 Cols: Interactive 60fps 3D Facial Bust + Sapphire Handpiece + Skin Cutaway Slab */}
-          <div className="lg:col-span-7 flex flex-col gap-3">
+        {/* Collapsible 332px Right Clinical Inspector Rail */}
+        {!inspectorCollapsed && (
+          <aside
+            aria-label={locale === 'vi' ? 'Bảng Hiệu Chuẩn Lâm Sàng' : 'Clinical Photobiology Inspector'}
+            className="w-full lg:w-[332px] shrink-0 flex flex-col overflow-y-auto"
+            style={{ backgroundColor: 'var(--surface)' }}
+          >
+            {/* Compact 4-Tab Bar (Zero VI Truncation) */}
             <div
-              className="relative rounded-3xl p-2 sm:p-2.5 border flex-1 flex flex-col"
-              style={{
-                backgroundColor: 'var(--surface)',
-                borderColor: 'var(--border-strong)',
-                boxShadow: 'var(--shadow-float)',
-              }}
+              className="grid grid-cols-4 gap-1 p-2 border-b swiss-hairline shrink-0"
+              role="tablist"
             >
-              {/* Camera Mode & Status Bar */}
-              <div className="flex flex-wrap items-center justify-between gap-2 px-1 pb-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {(
-                    [
-                      {
-                        id: 'clinical-orbit' as const,
-                        label: locale === 'vi' ? 'Xoay 3D' : 'Clinical Orbit',
-                        icon: <CameraOrbitIcon className="h-3.5 w-3.5" />,
-                      },
-                      {
-                        id: 'dermal-xray' as const,
-                        label: locale === 'vi' ? 'X-Ray Tầng Da' : 'Dermal Depth X-Ray',
-                        icon: <LayersIcon className="h-3.5 w-3.5" />,
-                      },
-                      {
-                        id: 'side-profile' as const,
-                        label: locale === 'vi' ? 'Góc Nghiêng' : 'Side Profile',
-                        icon: <Scan3DIcon className="h-3.5 w-3.5" />,
-                      },
-                    ]
-                  ).map((cam) => {
-                    const active = cameraMode === cam.id;
-                    return (
+              {inspectorTabs.map((tab) => {
+                const active = inspectorTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    data-testid={`tab-inspector-${tab.id}`}
+                    onClick={() => setInspectorTab(tab.id)}
+                    className="rounded-lg border px-1.5 py-1.5 font-mono-tech text-[10px] font-bold uppercase tracking-wide text-center whitespace-nowrap cursor-pointer"
+                    style={{
+                      backgroundColor: active ? 'var(--ink)' : 'var(--surface-elevated)',
+                      color: active ? 'var(--bg)' : 'var(--ink-secondary)',
+                      borderColor: active ? 'var(--ink)' : 'var(--border)',
+                    }}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Active Inspector Tab Body */}
+            <div className="flex-1 p-3 space-y-3 overflow-y-auto">
+              {/* Compact Active Calibration Header */}
+              <div className="flex items-start justify-between gap-2 pb-2 border-b" style={{ borderColor: 'var(--border)' }}>
+                <div className="min-w-0">
+                  <div className="font-mono-tech text-[9.5px] uppercase tracking-[0.12em]" style={{ color: 'var(--accent-strong)' }}>
+                    {calibration.calibrationCode}
+                  </div>
+                  <h1 className="font-serif-display text-lg font-semibold leading-tight truncate">
+                    {calibration.zone.label[locale]}
+                  </h1>
+                </div>
+                <div
+                  className="shrink-0 rounded-lg border px-2 py-1 text-right font-mono-tech"
+                  style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-elevated)' }}
+                >
+                  <div className="text-[8.5px] uppercase opacity-65">
+                    {locale === 'vi' ? 'Độ Dày' : 'Dermis'}
+                  </div>
+                  <div className="text-[11px] font-bold">{calibration.zone.skinThicknessMm.toFixed(2)}mm</div>
+                </div>
+              </div>
+
+              {inspectorTab === 'laser' && (
+                <div className="space-y-2.5">
+                  {/* 2D Clinical Facial Zone SVG Map (Z1-Z5) */}
+                  <ClinicalFacialZoneMap
+                    locale={locale}
+                    activeZoneId={zoneId}
+                    beamHex={calibration.wavelength.beamHex}
+                    onSelectZone={handleSelectZone}
+                  />
+
+                  {/* Wavelength Selector */}
+                  <div>
+                    <div className="font-mono-tech text-[9.5px] uppercase tracking-[0.12em] mb-1 opacity-70">
+                      {locale === 'vi' ? 'Bước Sóng Laser Picosecond' : 'Picosecond Wavelength'}
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {LASER_WAVELENGTH_LIST.map((wl) => {
+                        const active = wl.wavelengthNm === wavelengthNm;
+                        return (
+                          <button
+                            key={wl.wavelengthNm}
+                            type="button"
+                            data-testid={`btn-wl-${wl.wavelengthNm}`}
+                            onClick={() => handleSelectWavelength(wl.wavelengthNm)}
+                            className="rounded-lg border px-2 py-1.5 text-left transition-all cursor-pointer"
+                            style={{
+                              backgroundColor: active ? wl.beamHex : 'var(--surface-elevated)',
+                              borderColor: active ? wl.beamHex : 'var(--border)',
+                              color: active ? '#FAF8F4' : 'var(--ink)',
+                            }}
+                          >
+                            <div className="font-mono-tech text-[11px] font-bold">{wl.wavelengthNm}nm</div>
+                            <div className="text-[9.5px] truncate opacity-85">
+                              {wl.wavelengthNm === 532 ? 'KTP' : wl.wavelengthNm === 755 ? 'Alexandrite' : 'Nd:YAG'}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Fitzpatrick I-VI Phototype Selector */}
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <span className="font-mono-tech text-[9.5px] uppercase tracking-[0.12em] opacity-70">
+                        Fitzpatrick I–VI
+                      </span>
+                      <span className="font-mono-tech text-[10px] font-semibold" style={{ color: 'var(--accent-strong)' }}>
+                        {locale === 'vi' ? 'Trần an toàn' : 'Cap'}: {calibration.fitzpatrickSafetyFactor.toFixed(2)}×
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-6 gap-1">
+                      {FITZ_LEVELS.map(({ level, roman }) => {
+                        const active = level === fitzpatrick;
+                        return (
+                          <button
+                            key={level}
+                            type="button"
+                            data-testid={`btn-fitz-${level}`}
+                            onClick={() => setFitzpatrick(level)}
+                            className="rounded-lg border py-1 font-mono-tech text-[11px] font-bold transition-all cursor-pointer"
+                            style={{
+                              backgroundColor: active ? 'var(--ink)' : 'var(--surface-elevated)',
+                              color: active ? 'var(--bg)' : 'var(--ink)',
+                              borderColor: active ? 'var(--ink)' : 'var(--border)',
+                            }}
+                          >
+                            {roman}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Fluence Slider + Cryogen DCD Toggle */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between font-mono-tech">
+                      <label htmlFor="lumina-fluence-slider" className="text-[9.5px] uppercase tracking-wider opacity-70">
+                        Fluence
+                      </label>
+                      <span className="text-[11px] font-bold">
+                        {calibration.fluenceJcm2.toFixed(1)} J/cm²{' '}
+                        <span className="font-normal opacity-65">
+                          / {calibration.safeFluenceCeilingJcm2.toFixed(1)}
+                        </span>
+                      </span>
+                    </div>
+                    <input
+                      id="lumina-fluence-slider"
+                      data-testid="input-fluence-slider"
+                      type="range"
+                      min={calibration.wavelength.minSliderFluenceJcm2}
+                      max={calibration.wavelength.maxSliderFluenceJcm2}
+                      step={calibration.wavelength.sliderStepJcm2}
+                      value={fluenceJcm2}
+                      onChange={(e) => setFluenceJcm2(Number(e.target.value))}
+                      className="w-full accent-[var(--accent-strong)] cursor-pointer"
+                    />
+                    <div className="flex items-center justify-between pt-0.5">
                       <button
-                        key={cam.id}
                         type="button"
-                        data-testid={`btn-cam-${cam.id}`}
-                        onClick={() => setCameraMode(cam.id)}
-                        className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 font-mono-tech text-[10.5px] font-semibold uppercase tracking-[0.08em] transition-colors cursor-pointer"
+                        data-testid="btn-cryogen-toggle"
+                        onClick={() => setCryogenOn((v) => !v)}
+                        className="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 font-mono-tech text-[9.5px] font-semibold transition-colors cursor-pointer"
                         style={{
-                          backgroundColor: active ? 'var(--ink)' : 'var(--surface-elevated)',
-                          color: active ? 'var(--bg)' : 'var(--ink-secondary)',
-                          borderColor: active ? 'var(--ink)' : 'var(--border-strong)',
+                          backgroundColor: cryogenOn ? 'rgba(14, 116, 144, 0.14)' : 'var(--surface-elevated)',
+                          borderColor: cryogenOn ? 'rgba(14, 116, 144, 0.45)' : 'var(--border)',
+                          color: cryogenOn ? '#0E7490' : 'var(--ink-secondary)',
                         }}
                       >
-                        {cam.icon}
-                        <span>{cam.label}</span>
+                        <CryoSnowflakeIcon className="h-3 w-3 shrink-0" />
+                        <span>
+                          {cryogenOn ? 'CRYOGEN -18°C ON' : locale === 'vi' ? 'BẬT CRYOGEN' : 'CRYOGEN OFF'}
+                        </span>
                       </button>
-                    );
-                  })}
-                </div>
+                      <span className="font-mono-tech text-[10px] opacity-75">
+                        ΔT {calibration.cryogenProtectionMarginC.toFixed(0)}°C
+                      </span>
+                    </div>
+                  </div>
 
-                <span
-                  className="font-mono-tech inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.1em]"
-                  style={riskBadgeStyle}
-                >
-                  {calibration.interlockBlocked ? (
-                    <AlertTriangleIcon className="h-3 w-3 shrink-0" />
-                  ) : (
-                    <ShieldCheckIcon className="h-3 w-3 shrink-0" />
-                  )}
-                  <span>{calibration.erythemaRisk}</span>
-                </span>
-              </div>
+                  {/* Live 4-Metric Photobiology Telemetry */}
+                  <div className="grid grid-cols-2 gap-1.5 font-mono-tech">
+                    <div className="rounded-lg border p-2" style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-elevated)' }}>
+                      <div className="text-[8.5px] uppercase opacity-65">
+                        {locale === 'vi' ? 'Khuếch Tán δ' : 'Optical δ'}
+                      </div>
+                      <div className="text-xs font-bold mt-0.5">{calibration.diffusionDepthMm.toFixed(2)} mm</div>
+                    </div>
+                    <div className="rounded-lg border p-2" style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-elevated)' }}>
+                      <div className="text-[8.5px] uppercase opacity-65">
+                        {locale === 'vi' ? 'Nhiệt Bì / Biểu' : 'Dermal / Epi'}
+                      </div>
+                      <div className="text-xs font-bold mt-0.5">
+                        {calibration.peakDermalTempC}°C{' '}
+                        <span className="text-[10px] font-normal opacity-70">/ {calibration.peakEpidermalTempC}°C</span>
+                      </div>
+                    </div>
+                    <div className="rounded-lg border p-2" style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-elevated)' }}>
+                      <div className="text-[8.5px] uppercase opacity-65">Arrhenius Ω</div>
+                      <div
+                        className="text-xs font-bold mt-0.5"
+                        style={{ color: calibration.arrheniusInterlockBlocked ? '#DC2626' : 'var(--sage)' }}
+                      >
+                        {calibration.arrheniusOmegaEpi < 0.001
+                          ? '<0.001'
+                          : calibration.arrheniusOmegaEpi.toFixed(3)}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border p-2" style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-elevated)' }}>
+                      <div className="text-[8.5px] uppercase opacity-65">Collagen</div>
+                      <div className="text-xs font-bold mt-0.5" style={{ color: 'var(--sage)' }}>
+                        {calibration.collagenRemodelingIndex}%
+                      </div>
+                    </div>
+                  </div>
 
-              {/* Lazy-loaded Three.js 3D Canvas */}
-              <div className="relative h-[370px] sm:h-[430px] lg:h-[470px] w-full rounded-2xl overflow-hidden">
-                <Suspense
-                  fallback={
+                  {calibration.interlockReason && (
                     <div
-                      className="h-full w-full flex flex-col items-center justify-center gap-2 font-mono-tech text-xs"
-                      style={{ backgroundColor: 'var(--surface-muted)', color: 'var(--ink-muted)' }}
+                      className="rounded-lg border p-2 text-[10.5px] leading-snug"
+                      style={{
+                        backgroundColor: 'rgba(185, 28, 28, 0.09)',
+                        borderColor: 'rgba(185, 28, 28, 0.35)',
+                        color: '#B91C1C',
+                      }}
                     >
-                      <Scan3DIcon className="h-6 w-6 animate-pulse" />
-                      <span>
-                        {locale === 'vi'
-                          ? 'Đang khởi tạo Tượng 3D Alabaster & Lớp Da...'
-                          : 'Initializing 3D Alabaster Bust & Dermal Strata...'}
-                      </span>
+                      {calibration.interlockReason[locale]}
                     </div>
-                  }
+                  )}
+                </div>
+              )}
+
+              {inspectorTab === 'spectrum' && (
+                <SpectralChromophoreLab
+                  locale={locale}
+                  fitzpatrick={fitzpatrick}
+                  wavelengthNm={wavelengthNm}
+                  calibration={calibration}
+                  onSelectWavelength={handleSelectWavelength}
+                />
+              )}
+
+              {inspectorTab === 'roadmap' && (
+                <CollagenWeekScrubber
+                  locale={locale}
+                  roadmapWeek={roadmapWeek}
+                  fitzpatrick={fitzpatrick}
+                  onChangeWeek={setRoadmapWeek}
+                  onJumpToFullRoadmap={onStartDiagnostic}
+                />
+              )}
+
+              {inspectorTab === 'compare' && (
+                <ProtocolComparatorDrawer
+                  locale={locale}
+                  currency={currency}
+                  fitzpatrick={fitzpatrick}
+                  roadmapWeek={roadmapWeek}
+                  activeWavelengthNm={wavelengthNm}
+                  onSelectWavelength={handleSelectWavelength}
+                  onExportJson={handleExportJson}
+                  onPrintPlan={onPrintPlan}
+                />
+              )}
+
+              {suiteLockedCode && (
+                <div
+                  className="rounded-lg border p-2 font-mono-tech text-[10px]"
+                  style={{
+                    backgroundColor: 'rgba(5, 150, 105, 0.08)',
+                    borderColor: 'rgba(5, 150, 105, 0.32)',
+                    color: '#047857',
+                  }}
                 >
-                  <DermalLaser3DStage
-                    locale={locale}
-                    theme={theme}
-                    calibration={calibration}
-                    cameraMode={cameraMode}
-                    pulseCount={pulseCount}
-                    pulseTriggerId={pulseTriggerId}
-                    blockedFlashId={blockedFlashId}
-                    onSelectZone={handleSelectZone}
-                    onChangeCameraMode={setCameraMode}
-                  />
-                </Suspense>
-              </div>
+                  HTTP 201 · {suiteLockedCode} ({calibration.calibrationCode})
+                </div>
+              )}
 
-              {/* Direct 5-Zone Selector Pills */}
-              <div className="mt-2.5 flex flex-wrap items-center gap-1.5 px-1">
-                {FACIAL_TREATMENT_ZONES.map((z) => {
-                  const active = z.id === zoneId;
-                  return (
-                    <button
-                      key={z.id}
-                      type="button"
-                      data-testid={`btn-zone-${z.id}`}
-                      onClick={() => handleSelectZone(z.id)}
-                      className="rounded-full border px-2.5 py-1 font-mono-tech text-[10.5px] font-semibold transition-colors cursor-pointer"
-                      style={{
-                        backgroundColor: active ? 'var(--accent-strong)' : 'var(--surface-elevated)',
-                        color: active ? '#FAF8F4' : 'var(--ink-secondary)',
-                        borderColor: active ? 'var(--accent-strong)' : 'var(--border)',
-                      }}
-                    >
-                      {z.shortLabel[locale]}
-                    </button>
-                  );
-                })}
-              </div>
+              {exportStamp && (
+                <div
+                  className="rounded-lg border p-2 font-mono-tech text-[10px]"
+                  style={{
+                    backgroundColor: 'var(--accent-soft)',
+                    borderColor: 'var(--accent)',
+                    color: 'var(--accent-strong)',
+                  }}
+                >
+                  JSON · {exportStamp}.json
+                </div>
+              )}
             </div>
-          </div>
 
-          {/* Right 5 Cols: Real-Time Photobiology Calibration Console */}
-          <div className="lg:col-span-5 flex flex-col">
-            <div
-              className="rounded-3xl border p-4 sm:p-5 flex-1 flex flex-col justify-between gap-4"
-              style={{
-                backgroundColor: 'var(--surface)',
-                borderColor: 'var(--border-strong)',
-                boxShadow: 'var(--shadow-float)',
-              }}
-            >
-              <div className="space-y-4">
-                {/* Active Zone Header */}
-                <div className="flex items-start justify-between gap-2 pb-3 border-b" style={{ borderColor: 'var(--border)' }}>
-                  <div className="min-w-0">
-                    <div className="font-mono-tech text-[10px] uppercase tracking-[0.14em]" style={{ color: 'var(--accent-strong)' }}>
-                      {calibration.calibrationCode}
-                    </div>
-                    <h2 className="font-serif-display text-xl font-semibold mt-0.5 leading-snug">
-                      {calibration.zone.label[locale]}
-                    </h2>
-                    <p className="text-xs mt-0.5 leading-relaxed" style={{ color: 'var(--ink-muted)' }}>
-                      {calibration.zone.clinicalFocus[locale]}
-                    </p>
-                  </div>
-                  <div
-                    className="shrink-0 rounded-xl border px-2.5 py-1.5 text-right font-mono-tech"
-                    style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-elevated)' }}
-                  >
-                    <div className="text-[9.5px] uppercase" style={{ color: 'var(--ink-muted)' }}>
-                      {locale === 'vi' ? 'Độ Dày Da' : 'Dermis'}
-                    </div>
-                    <div className="text-xs font-bold">{calibration.zone.skinThicknessMm.toFixed(2)} mm</div>
-                  </div>
-                </div>
-
-                {/* Wavelength Selector */}
-                <div>
-                  <div className="font-mono-tech text-[10px] uppercase tracking-[0.14em] mb-1.5" style={{ color: 'var(--ink-muted)' }}>
-                    {locale === 'vi' ? 'Bước Sóng Laser Y Khoa' : 'Clinical Laser Wavelength'}
-                  </div>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {LASER_WAVELENGTH_LIST.map((wl) => {
-                      const active = wl.wavelengthNm === wavelengthNm;
-                      return (
-                        <button
-                          key={wl.wavelengthNm}
-                          type="button"
-                          data-testid={`btn-wl-${wl.wavelengthNm}`}
-                          onClick={() => handleSelectWavelength(wl.wavelengthNm)}
-                          className="rounded-xl border px-2.5 py-2 text-left transition-all cursor-pointer"
-                          style={{
-                            backgroundColor: active ? wl.beamHex : 'var(--surface-elevated)',
-                            borderColor: active ? wl.beamHex : 'var(--border)',
-                            color: active ? '#FAF8F4' : 'var(--ink)',
-                          }}
-                        >
-                          <div className="font-mono-tech text-xs font-bold">{wl.wavelengthNm}nm</div>
-                          <div className="text-[10px] truncate opacity-85">
-                            {wl.wavelengthNm === 532 ? 'KTP' : wl.wavelengthNm === 755 ? 'Alexandrite' : 'Nd:YAG'}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Fitzpatrick I–VI Phototype Selector (0.45x Safety Factor) */}
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <span className="font-mono-tech text-[10px] uppercase tracking-[0.14em]" style={{ color: 'var(--ink-muted)' }}>
-                      {locale === 'vi' ? 'Sắc Tố Da Fitzpatrick I–VI' : 'Fitzpatrick Phototype I–VI'}
-                    </span>
-                    <span className="font-mono-tech text-[10.5px] font-semibold" style={{ color: 'var(--accent-strong)' }}>
-                      {locale === 'vi' ? 'Hệ số an toàn' : 'Safety Ceiling'}: {calibration.fitzpatrickSafetyFactor.toFixed(2)}×
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-6 gap-1.5">
-                    {FITZ_LEVELS.map(({ level, roman }) => {
-                      const active = level === fitzpatrick;
-                      return (
-                        <button
-                          key={level}
-                          type="button"
-                          data-testid={`btn-fitz-${level}`}
-                          onClick={() => setFitzpatrick(level)}
-                          className="rounded-lg border py-1.5 font-mono-tech text-xs font-bold transition-all cursor-pointer"
-                          style={{
-                            backgroundColor: active ? 'var(--ink)' : 'var(--surface-elevated)',
-                            color: active ? 'var(--bg)' : 'var(--ink)',
-                            borderColor: active ? 'var(--ink)' : 'var(--border)',
-                          }}
-                        >
-                          {roman}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Fluence Slider + Cryogen DCD Toggle */}
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <label htmlFor="lumina-fluence-slider" className="font-mono-tech text-[10px] uppercase tracking-[0.14em]" style={{ color: 'var(--ink-muted)' }}>
-                      {locale === 'vi' ? 'Năng Lượng Fluence' : 'Energy Fluence'}
-                    </label>
-                    <span className="font-mono-tech text-xs font-bold">
-                      {calibration.fluenceJcm2.toFixed(1)} J/cm²{' '}
-                      <span className="font-normal opacity-65">
-                        / max {calibration.safeFluenceCeilingJcm2.toFixed(1)}
-                      </span>
-                    </span>
-                  </div>
-                  <input
-                    id="lumina-fluence-slider"
-                    data-testid="input-fluence-slider"
-                    type="range"
-                    min={calibration.wavelength.minSliderFluenceJcm2}
-                    max={calibration.wavelength.maxSliderFluenceJcm2}
-                    step={calibration.wavelength.sliderStepJcm2}
-                    value={fluenceJcm2}
-                    onChange={(e) => setFluenceJcm2(Number(e.target.value))}
-                    className="w-full accent-[var(--accent-strong)] cursor-pointer"
-                  />
-
-                  <div className="flex items-center justify-between pt-1">
-                    <button
-                      type="button"
-                      data-testid="btn-cryogen-toggle"
-                      onClick={() => setCryogenOn((v) => !v)}
-                      className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 font-mono-tech text-[10.5px] font-semibold transition-colors cursor-pointer"
-                      style={{
-                        backgroundColor: cryogenOn ? 'rgba(14, 116, 144, 0.14)' : 'var(--surface-elevated)',
-                        borderColor: cryogenOn ? 'rgba(14, 116, 144, 0.45)' : 'var(--border)',
-                        color: cryogenOn ? '#0E7490' : 'var(--ink-secondary)',
-                      }}
-                    >
-                      <CryoSnowflakeIcon className="h-3.5 w-3.5" />
-                      <span>
-                        {cryogenOn
-                          ? 'CRYOGEN DCD -18°C ON'
-                          : locale === 'vi'
-                          ? 'BẬT LÀM MÁT CRYOGEN'
-                          : 'ENABLE CRYOGEN -18°C'}
-                      </span>
-                    </button>
-
-                    <span className="font-mono-tech text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
-                      {locale === 'vi' ? 'Xung đã bắn' : 'Pulses'}: <strong>{pulseCount}</strong>
-                    </span>
-                  </div>
-                </div>
-
-                {/* Live 4-Metric Clinical Photobiology Grid */}
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="rounded-xl border p-2.5" style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-elevated)' }}>
-                    <div className="font-mono-tech text-[9.5px] uppercase" style={{ color: 'var(--ink-muted)' }}>
-                      {locale === 'vi' ? 'Độ Sâu Xuyên Thấu' : 'Penetration Depth'}
-                    </div>
-                    <div className="font-mono-tech text-base font-bold mt-0.5">
-                      {calibration.penetrationDepthMm.toFixed(2)} mm
-                    </div>
-                  </div>
-                  <div className="rounded-xl border p-2.5" style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-elevated)' }}>
-                    <div className="font-mono-tech text-[9.5px] uppercase" style={{ color: 'var(--ink-muted)' }}>
-                      {locale === 'vi' ? 'Nhiệt Trung Bì / Biểu Bì' : 'Dermal / Epidermal'}
-                    </div>
-                    <div className="font-mono-tech text-base font-bold mt-0.5">
-                      {calibration.peakDermalTempC}°C{' '}
-                      <span className="text-xs font-normal opacity-70">/ {calibration.peakEpidermalTempC}°C</span>
-                    </div>
-                  </div>
-                  <div className="rounded-xl border p-2.5" style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-elevated)' }}>
-                    <div className="font-mono-tech text-[9.5px] uppercase" style={{ color: 'var(--ink-muted)' }}>
-                      {locale === 'vi' ? 'Tái Tạo Collagen' : 'Collagen Remodel'}
-                    </div>
-                    <div className="font-mono-tech text-base font-bold mt-0.5" style={{ color: 'var(--sage)' }}>
-                      {calibration.collagenRemodelingIndex}%
-                    </div>
-                  </div>
-                  <div className="rounded-xl border p-2.5" style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-elevated)' }}>
-                    <div className="font-mono-tech text-[9.5px] uppercase" style={{ color: 'var(--ink-muted)' }}>
-                      {locale === 'vi' ? 'Tầng Mục Tiêu' : 'Target Stratum'}
-                    </div>
-                    <div className="font-mono-tech text-xs font-bold mt-1 uppercase truncate">
-                      {calibration.targetStratum.replace('-', ' ')}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Thermal Guard Alert Banner when blocked */}
-                {calibration.interlockReason && (
-                  <div
-                    className="rounded-xl border p-2.5 text-xs leading-relaxed"
-                    style={{
-                      backgroundColor: 'rgba(185, 28, 28, 0.08)',
-                      borderColor: 'rgba(185, 28, 28, 0.35)',
-                      color: '#B91C1C',
-                    }}
-                  >
-                    {calibration.interlockReason[locale]}
-                  </div>
-                )}
-
-                {suiteLockedCode && (
-                  <div
-                    className="rounded-xl border p-2.5 font-mono-tech text-[11px]"
-                    style={{
-                      backgroundColor: 'rgba(5, 150, 105, 0.08)',
-                      borderColor: 'rgba(5, 150, 105, 0.32)',
-                      color: '#047857',
-                    }}
-                  >
-                    {locale === 'vi'
-                      ? `HTTP 201 · Đã giữ phòng ${suiteLockedCode} (${calibration.calibrationCode}) — sẵn sàng đặt lịch.`
-                      : `HTTP 201 · Reserved ${suiteLockedCode} (${calibration.calibrationCode}) — ready for suite lock.`}
-                  </div>
-                )}
-              </div>
-
-              {/* Action Buttons */}
-              <div className="flex flex-col sm:flex-row gap-2 pt-1">
-                {calibration.interlockBlocked ? (
-                  <button
-                    type="button"
-                    data-testid="btn-auto-calibrate"
-                    onClick={handleAutoCalibrate}
-                    className="flex-1 inline-flex items-center justify-center gap-2 rounded-full px-4 py-3 text-xs font-bold tracking-wide uppercase cursor-pointer"
-                    style={{ backgroundColor: '#B45309', color: '#FAF8F4' }}
-                  >
-                    <ShieldCheckIcon className="h-4 w-4 shrink-0" />
-                    <span>
-                      {locale === 'vi'
-                        ? 'Tự Hiệu Chuẩn Fluence An Toàn'
-                        : 'Auto-Calibrate Safe Fluence'}
-                    </span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    data-testid="btn-fire-pulse"
-                    onClick={handleFirePulse}
-                    className="flex-1 inline-flex items-center justify-center gap-2 rounded-full px-4 py-3 text-xs font-bold tracking-wide uppercase btn-primary cursor-pointer"
-                  >
-                    <LaserBeamIcon className="h-4 w-4 shrink-0" />
-                    <span>
-                      {locale === 'vi'
-                        ? 'Bắn Xung Laser Fractional'
-                        : 'Fire Fractional Pulse'}
-                    </span>
-                  </button>
-                )}
-
+            {/* Pinned Primary Action Footer */}
+            <div className="p-2.5 border-t swiss-hairline flex gap-1.5 shrink-0">
+              {calibration.interlockBlocked ? (
                 <button
                   type="button"
-                  data-testid="btn-lock-suite"
-                  onClick={handleLockSuite}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-full px-4 py-3 text-xs font-semibold tracking-wide btn-secondary cursor-pointer whitespace-nowrap"
+                  data-testid="btn-auto-calibrate"
+                  onClick={handleAutoCalibrate}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-full px-3 py-2 text-[10.5px] font-bold uppercase tracking-wide cursor-pointer"
+                  style={{ backgroundColor: '#B45309', color: '#FAF8F4' }}
                 >
-                  <LockSlotIcon className="h-3.5 w-3.5 shrink-0" />
-                  <span>{locale === 'vi' ? 'Đặt Lịch (409)' : 'Lock Slot (409)'}</span>
+                  <ShieldCheckIcon className="h-3.5 w-3.5 shrink-0" />
+                  <span>{locale === 'vi' ? 'Hiệu Chuẩn An Toàn' : 'Auto-Calibrate'}</span>
                 </button>
-              </div>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="btn-fire-pulse"
+                  onClick={handleFirePulse}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-full px-3 py-2 text-[10.5px] font-bold uppercase tracking-wide btn-primary cursor-pointer"
+                >
+                  <LaserBeamIcon className="h-3.5 w-3.5 shrink-0" />
+                  <span>{locale === 'vi' ? 'Bắn Xung Laser' : 'Fire Pulse'}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                data-testid="btn-lock-suite"
+                onClick={handleLockSuite}
+                className="inline-flex items-center justify-center gap-1 rounded-full px-3 py-2 text-[10.5px] font-semibold btn-secondary cursor-pointer whitespace-nowrap"
+              >
+                <LockSlotIcon className="h-3.5 w-3.5 shrink-0" />
+                <span>409</span>
+              </button>
             </div>
-          </div>
-        </div>
+          </aside>
+        )}
       </div>
     </section>
   );

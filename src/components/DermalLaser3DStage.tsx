@@ -1,235 +1,370 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import {
-  FACIAL_TREATMENT_ZONES,
-  SKIN_STRATA,
-  evaluateAlabasterBustPosition,
-  generateCryogenMistParticles,
+  HISTOLOGICAL_STRATA_42MM,
   generateFractionalPulseGrid,
-  sampleAlabasterBustSurface,
   type CameraMode3D,
-  type FacialZoneId,
+  type FractionalMicroColumn,
+  type HistologicalStratumId,
   type LaserCalibrationResult,
 } from '../engines/dermalLaser3dEngine';
 import {
   STUDIO_EVENTS,
-  clampFrameDelta,
   createFpsTelemetryTracker,
-  createRafLifecycleController,
   resolveMotionScale,
-  smoothExpAlpha,
 } from '../engines/studioRuntime';
-import type { Locale, Theme } from '../types/clinical';
 import {
-  AlertTriangleIcon,
-  CameraOrbitIcon,
-  CryoSnowflakeIcon,
-  LayersIcon,
-  Scan3DIcon,
-  ShieldCheckIcon,
-} from './Icons';
+  AtelierSoftboxPMREM,
+  HoverCalloutManager,
+  ObsidianLabPMREM,
+  StudioStageRuntime,
+  createArchCoveBackdropMaterial,
+  createArchitecturalWoodPbr,
+  createBrushedMetalPbr,
+  createCryogenMistMaterial,
+  createDermalMicroReliefPbr,
+  createItalianTravertinePbr,
+  createLaserBeamVolumetricMaterial,
+  createOpticalBreadboardPbr,
+  createSectionCutawayMaterial,
+  createSubsurfaceDermalMaterial,
+  dampValue,
+  updateSectionCutawayUniforms,
+  type CalloutAnchor,
+  type ProjectedCalloutPin,
+} from '../graphics';
+import type { Locale, Theme } from '../types/clinical';
+import { AlertTriangleIcon, ShieldCheckIcon } from './Icons';
 
 export interface DermalLaser3DStageProps {
   locale: Locale;
   theme: Theme;
   calibration: LaserCalibrationResult;
   cameraMode: CameraMode3D;
+  octSliceMm: number;
+  octCutawayEnabled: boolean;
+  roadmapWeek: number;
+  selectedStratum: HistologicalStratumId;
   pulseCount: number;
   pulseTriggerId: number;
   blockedFlashId: number;
-  onSelectZone: (zoneId: FacialZoneId) => void;
-  onChangeCameraMode: (mode: CameraMode3D) => void;
+  onSelectStratum: (stratum: HistologicalStratumId) => void;
 }
 
-const BUST_OFFSET = new THREE.Vector3(-0.62, 0.08, 0.0);
-const BUST_ROT_Y = 0.24;
-const SLAB_OFFSET = new THREE.Vector3(1.36, -0.02, 0.16);
-const SLAB_ROT_Y = -0.34;
-const SLAB_W = 1.12;
-const SLAB_H = 1.3;
-const SLAB_D = 0.72;
-const HANDPIECE_STANDOFF = 0.56;
+// 4.2mm Histological Dermal Cross-Section world dimensions (centered in Leica OCT stage)
+const BLOCK_W = 2.28;
+const BLOCK_H = 1.7;
+const BLOCK_D = 1.56;
+const BLOCK_CENTER_Y = 0.08;
+const BLOCK_TOP_Y = BLOCK_CENTER_Y + BLOCK_H * 0.5; // +0.93
+const HISTOLOGY_TOTAL_MM = 4.2;
 
-const CAMERA_PRESETS: Record<
-  CameraMode3D,
-  { pos: [number, number, number]; target: [number, number, number] }
+function depthMmToBlockLocalY(depthMm: number): number {
+  const clamped = Math.max(0, Math.min(HISTOLOGY_TOTAL_MM, depthMm));
+  return BLOCK_H * 0.5 - (clamped / HISTOLOGY_TOTAL_MM) * BLOCK_H;
+}
+
+function depthMmToWorldY(depthMm: number): number {
+  return BLOCK_CENTER_Y + depthMmToBlockLocalY(depthMm);
+}
+
+const CAMERA_PRESETS: Readonly<
+  Record<
+    CameraMode3D,
+    {
+      readonly yaw: number;
+      readonly pitch: number;
+      readonly radius: number;
+      readonly target: readonly [number, number, number];
+    }
+  >
 > = {
   'clinical-orbit': {
-    pos: [0.3, 0.22, 4.35],
-    target: [0.24, -0.06, 0.02],
+    yaw: 0.34,
+    pitch: 0.24,
+    radius: 7.55,
+    target: [-0.04, 0.42, -0.16],
   },
   'dermal-xray': {
-    pos: [2.22, 0.26, 1.98],
-    target: [1.34, -0.02, 0.16],
+    yaw: 0.24,
+    pitch: 0.26,
+    radius: 4.55,
+    target: [0.02, 0.14, 0.02],
   },
   'side-profile': {
-    pos: [-3.15, 0.14, 1.38],
-    target: [-0.56, 0.04, 0.04],
+    yaw: 1.06,
+    pitch: 0.18,
+    radius: 5.75,
+    target: [0.18, 0.52, -0.05],
+  },
+  'collagen-xray': {
+    yaw: -0.38,
+    pitch: 0.22,
+    radius: 4.95,
+    target: [0.0, 0.14, 0.0],
   },
 };
 
+function seededRand(seed: number): number {
+  const x = Math.sin(seed * 127.1 + 311.7) * 43758.5453123;
+  return x - Math.floor(x);
+}
+
+function zoneToSurfaceOffsetXZ(zoneCode: string): readonly [number, number] {
+  switch (zoneCode) {
+    case 'Z1':
+      return [-0.32, -0.14];
+    case 'Z2':
+      return [-0.14, 0.22];
+    case 'Z3':
+      return [0.02, 0.04];
+    case 'Z4':
+      return [0.24, 0.18];
+    case 'Z5':
+      return [0.34, -0.16];
+    default:
+      return [0, 0];
+  }
+}
+
 /**
- * Piecewise-linear anatomical mapping from millimeter depth (0.00..2.60mm)
- * to 3D cutaway slab local Y (+0.65 top epidermis .. -0.65 deep reticular floor).
+ * Builds sculpted organic histological dermal matrix geometry with micro-sulci
+ * skin surface relief and hair-follicle dimples on the Stratum Corneum top face.
  */
-function depthMmToSlabY(depthMm: number): number {
-  const d = Math.max(0, Math.min(2.6, depthMm));
-  if (d <= 0.18) {
-    return 0.65 - (d / 0.18) * 0.15; // [+0.65 .. +0.50]
-  }
-  if (d <= 0.85) {
-    return 0.5 - ((d - 0.18) / (0.85 - 0.18)) * 0.4; // [+0.50 .. +0.10]
-  }
-  return 0.1 - ((d - 0.85) / (2.6 - 0.85)) * 0.75; // [+0.10 .. -0.65]
-}
+function buildSculptedDermalBlockGeometry(): THREE.BoxGeometry {
+  const geo = new THREE.BoxGeometry(BLOCK_W, BLOCK_H, BLOCK_D, 22, 12, 16);
+  const pos = geo.attributes.position;
 
-function createRadialSpriteTexture(
-  innerRgba: string,
-  midRgba: string,
-  outerRgba: string
-): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 128;
-  canvas.height = 128;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    const grad = ctx.createRadialGradient(64, 64, 2, 64, 64, 62);
-    grad.addColorStop(0, innerRgba);
-    grad.addColorStop(0.45, midRgba);
-    grad.addColorStop(1, outerRgba);
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 128, 128);
-  }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
+  for (let i = 0; i < pos.count; i += 1) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
 
-function createStudioEnvironment(
-  renderer: THREE.WebGLRenderer,
-  isDark: boolean
-): THREE.Texture {
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  pmrem.compileEquirectangularShader();
-
-  const envScene = new THREE.Scene();
-  envScene.background = new THREE.Color(isDark ? 0x1e1b18 : 0xf4eee6);
-
-  const boxGeo = new THREE.BoxGeometry(1, 1, 1);
-  const addSoftbox = (
-    color: number,
-    pos: [number, number, number],
-    scale: [number, number, number]
-  ) => {
-    const mat = new THREE.MeshBasicMaterial({ color });
-    const mesh = new THREE.Mesh(boxGeo, mat);
-    mesh.position.set(pos[0], pos[1], pos[2]);
-    mesh.scale.set(scale[0], scale[1], scale[2]);
-    envScene.add(mesh);
-  };
-
-  if (isDark) {
-    addSoftbox(0xfff1dc, [-6, 5, 6], [6, 5, 0.4]);
-    addSoftbox(0xe6c79c, [7, 3, 4], [5, 5, 0.4]);
-    addSoftbox(0xd7e3f0, [0, 8, -5], [9, 0.4, 6]);
-    addSoftbox(0x3a322a, [0, -6, 0], [12, 0.4, 12]);
-  } else {
-    // Swiss Clinical Daylight Rose-Pearl / Alabaster softbox studio rig
-    addSoftbox(0xffffff, [-6, 5.5, 6], [7, 6, 0.4]);
-    addSoftbox(0xfdeee8, [7, 3.5, 5], [6, 6, 0.4]);
-    addSoftbox(0xf8f0e3, [0, 8.5, -4], [10, 0.4, 7]);
-    addSoftbox(0xfff9f3, [-7, 1.5, -5], [5, 5, 0.4]);
-    addSoftbox(0xeae0d2, [0, -6, 0], [14, 0.4, 14]);
-  }
-
-  const envRT = pmrem.fromScene(envScene, 0.04);
-  boxGeo.dispose();
-  envScene.traverse((obj) => {
-    if (obj instanceof THREE.Mesh && obj.material instanceof THREE.Material) {
-      obj.material.dispose();
+    if (y > BLOCK_H * 0.5 - 0.02) {
+      const waveA = Math.sin(x * 5.2 + z * 3.8) * 0.015;
+      const waveB = Math.cos(z * 6.4 - x * 4.1) * 0.012;
+      const poreA = Math.exp(-((x - 0.42) ** 2 + (z - 0.24) ** 2) * 38.0) * -0.028;
+      const poreB = Math.exp(-((x + 0.51) ** 2 + (z + 0.19) ** 2) * 42.0) * -0.025;
+      const poreC = Math.exp(-((x - 0.08) ** 2 + (z + 0.36) ** 2) * 40.0) * -0.022;
+      pos.setY(i, y + waveA + waveB + poreA + poreB + poreC);
+    } else if (Math.abs(z) > BLOCK_D * 0.5 - 0.02 || Math.abs(x) > BLOCK_W * 0.5 - 0.02) {
+      const edgeMicro = Math.sin(y * 12.0 + x * 4.5 + z * 4.5) * 0.004;
+      pos.setX(i, x + Math.sign(x) * edgeMicro);
     }
+  }
+
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Re-projects world-scale triplanar box UVs onto ExtrudeGeometry so brushed-metal
+ * and Jura-limestone PBR maps render silky grain with zero stretched side stripes.
+ */
+function normalizeBoxUVs(geo: THREE.BufferGeometry, tileScale = 0.45): void {
+  geo.computeVertexNormals();
+  const pos = geo.attributes.position;
+  const norm = geo.attributes.normal;
+  const uv = geo.attributes.uv;
+  if (!pos || !norm || !uv) return;
+
+  for (let i = 0; i < pos.count; i += 1) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const ax = Math.abs(norm.getX(i));
+    const ay = Math.abs(norm.getY(i));
+    const az = Math.abs(norm.getZ(i));
+
+    if (ax >= ay && ax >= az) {
+      uv.setXY(i, z * tileScale, y * tileScale);
+    } else if (ay >= ax && ay >= az) {
+      uv.setXY(i, x * tileScale, z * tileScale);
+    } else {
+      uv.setXY(i, x * tileScale, y * tileScale);
+    }
+  }
+  uv.needsUpdate = true;
+}
+
+/**
+ * Builds an open-front U-shaped rear optical backrest cradle rendered via
+ * SectionCutawayGLSL so ALL 5 living histological strata on the front & sides remain
+ * 100% visible while sliding OCT slices reveal crisp poché + champagne-gold cut rim.
+ */
+function buildCutawaySpecimenCasingGeometry(): THREE.ExtrudeGeometry {
+  const outerW = BLOCK_W * 0.5 + 0.075;
+  const innerW = BLOCK_W * 0.5 + 0.014;
+  // Positive Y in 2D shape maps cleanly to NEGATIVE Z (REAR) after rotateX(-PI/2)!
+  const backOuterY = BLOCK_D * 0.5 + 0.075;
+  const backInnerY = BLOCK_D * 0.5 + 0.014;
+  const wingFrontY = BLOCK_D * 0.24;
+
+  const shape = new THREE.Shape();
+  shape.moveTo(-outerW, wingFrontY);
+  shape.lineTo(-outerW, backOuterY);
+  shape.lineTo(outerW, backOuterY);
+  shape.lineTo(outerW, wingFrontY);
+  shape.lineTo(innerW, wingFrontY);
+  shape.lineTo(innerW, backInnerY);
+  shape.lineTo(-innerW, backInnerY);
+  shape.lineTo(-innerW, wingFrontY);
+  shape.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: BLOCK_H + 0.04,
+    bevelEnabled: true,
+    bevelThickness: 0.018,
+    bevelSize: 0.016,
+    bevelSegments: 2,
+    curveSegments: 8,
   });
-  pmrem.dispose();
-  return envRT.texture;
+  geo.rotateX(-Math.PI / 2);
+  geo.translate(0, -BLOCK_H * 0.5 - 0.02, 0);
+  normalizeBoxUVs(geo, 0.65);
+  return geo;
 }
 
-function buildSculptedAlabasterBustGeometry(): THREE.BufferGeometry {
-  const segU = 96;
-  const segV = 72;
-  const ringStride = segU + 1;
-
-  const positions: number[] = [];
-  const normals: number[] = [];
-  const uvs: number[] = [];
-  const indices: number[] = [];
-
-  for (let iv = 0; iv <= segV; iv += 1) {
-    const v = 0.002 + (iv / segV) * 0.996;
-    for (let iu = 0; iu <= segU; iu += 1) {
-      const u = iu / segU;
-      const theta = -Math.PI + u * Math.PI * 2;
-      const sample = sampleAlabasterBustSurface(theta, v);
-      positions.push(sample.position[0], sample.position[1], sample.position[2]);
-      normals.push(sample.normal[0], sample.normal[1], sample.normal[2]);
-      uvs.push(u, v);
-    }
-  }
-
-  for (let iv = 0; iv < segV; iv += 1) {
-    for (let iu = 0; iu < segU; iu += 1) {
-      const a = iv * ringStride + iu;
-      const b = a + 1;
-      const c = (iv + 1) * ringStride + iu;
-      const d = c + 1;
-      indices.push(a, b, d);
-      indices.push(a, d, c);
-    }
-  }
-
-  // Smooth flat-beveled base cap at bust plinth (v = 0.002)
-  const baseCenterIdx = positions.length / 3;
-  const baseSample0 = evaluateAlabasterBustPosition(0, 0.002);
-  positions.push(0, baseSample0[1], -0.075);
-  normals.push(0, -1, 0);
-  uvs.push(0.5, 0);
-
-  for (let iu = 0; iu < segU; iu += 1) {
-    indices.push(baseCenterIdx, iu + 1, iu);
-  }
-
-  // Smooth crown cap (v = 0.998)
-  const topCenterIdx = positions.length / 3;
-  const topSample0 = evaluateAlabasterBustPosition(0, 0.998);
-  positions.push(0, topSample0[1] + 0.004, 0);
-  normals.push(0, 1, 0);
-  uvs.push(0.5, 1);
-
-  const topRowStart = segV * ringStride;
-  for (let iu = 0; iu < segU; iu += 1) {
-    indices.push(topCenterIdx, topRowStart + iu, topRowStart + iu + 1);
-  }
-
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geometry.setIndex(indices);
-  return geometry;
+/** Builds a curved arched capillary hairpin tube for instanced papillary micro-vasculature. */
+function buildCapillaryLoopGeometry(): THREE.TubeGeometry {
+  const curve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.056, -0.115, 0.0),
+    new THREE.Vector3(-0.042, 0.036, 0.012),
+    new THREE.Vector3(0.0, 0.118, 0.0),
+    new THREE.Vector3(0.042, 0.036, -0.012),
+    new THREE.Vector3(0.056, -0.115, 0.0),
+  ]);
+  return new THREE.TubeGeometry(curve, 9, 0.0095, 5, false);
 }
 
-function buildTopographicContourLine(
-  samples: Array<{ theta: number; v: number }>,
-  offset = 0.009
-): THREE.BufferGeometry {
-  const pts: THREE.Vector3[] = samples.map(({ theta, v }) => {
-    const s = sampleAlabasterBustSurface(theta, v);
-    return new THREE.Vector3(
-      s.position[0] + s.normal[0] * offset,
-      s.position[1] + s.normal[1] * offset,
-      s.position[2] + s.normal[2] * offset
-    );
+/** Builds a recessed helical Type-I/III collagen fiber bundle for instanced reticular dermis matrix. */
+function buildHelicalCollagenGeometry(): THREE.TubeGeometry {
+  const pts: THREE.Vector3[] = [];
+  const segs = 12;
+  for (let i = 0; i <= segs; i += 1) {
+    const t = i / segs;
+    const x = (t - 0.5) * 1.16;
+    const angle = t * Math.PI * 4.0;
+    const y = Math.sin(angle) * 0.026;
+    const z = Math.cos(angle) * 0.026;
+    pts.push(new THREE.Vector3(x, y, z));
+  }
+  const curve = new THREE.CatmullRomCurve3(pts);
+  return new THREE.TubeGeometry(curve, 12, 0.0145, 5, false);
+}
+
+/**
+ * Builds the ergonomic curved Zeiss/Leica OCT C-Arm microscope bridge via ExtrudeGeometry.
+ * Negative 2D X cantilever rotates via +PI/2 around Y into +Z (FORWARD over specimen!).
+ */
+function buildMicroscopeCArmGeometry(): THREE.ExtrudeGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(-0.32, 0);
+  shape.lineTo(0.32, 0);
+  shape.lineTo(0.26, 0.96);
+  shape.quadraticCurveTo(0.24, 2.38, -0.06, 2.75);
+  shape.lineTo(-1.16, 2.75);
+  shape.lineTo(-1.16, 2.34);
+  shape.lineTo(-0.24, 2.34);
+  shape.quadraticCurveTo(-0.08, 2.15, -0.1, 0.92);
+  shape.lineTo(-0.32, 0);
+  shape.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.44,
+    bevelEnabled: true,
+    bevelThickness: 0.042,
+    bevelSize: 0.036,
+    bevelSegments: 3,
+    curveSegments: 16,
   });
-  return new THREE.BufferGeometry().setFromPoints(pts);
+  geo.translate(0, 0, -0.22);
+  geo.rotateY(Math.PI / 2);
+  normalizeBoxUVs(geo, 0.42);
+  return geo;
+}
+
+/** Builds the sculpted Swiss Picosecond Laser Handpiece body via LatheGeometry. */
+function buildLaserHandpieceLatheGeometry(): THREE.LatheGeometry {
+  const profile = [
+    new THREE.Vector2(0.015, 0.0),
+    new THREE.Vector2(0.068, 0.02),
+    new THREE.Vector2(0.088, 0.14),
+    new THREE.Vector2(0.115, 0.26),
+    new THREE.Vector2(0.104, 0.31),
+    new THREE.Vector2(0.128, 0.44),
+    new THREE.Vector2(0.132, 0.92),
+    new THREE.Vector2(0.118, 1.06),
+    new THREE.Vector2(0.126, 1.18),
+    new THREE.Vector2(0.095, 1.38),
+    new THREE.Vector2(0.055, 1.46),
+    new THREE.Vector2(0.0, 1.48),
+  ];
+  return new THREE.LatheGeometry(profile, 28);
+}
+
+/** Builds a chamfered Jura-limestone console plinth slab. */
+function buildConsolePlinthGeometry(): THREE.ExtrudeGeometry {
+  const w = 4.65;
+  const d = 2.65;
+  const r = 0.24;
+  const shape = new THREE.Shape();
+  shape.moveTo(-w + r, -d);
+  shape.lineTo(w - r, -d);
+  shape.quadraticCurveTo(w, -d, w, -d + r);
+  shape.lineTo(w, d - r);
+  shape.quadraticCurveTo(w, d, w - r, d);
+  shape.lineTo(-w + r, d);
+  shape.quadraticCurveTo(-w, d, -w, d - r);
+  shape.lineTo(-w, -d + r);
+  shape.quadraticCurveTo(-w, -d, -w + r, -d);
+  shape.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.36,
+    bevelEnabled: true,
+    bevelThickness: 0.04,
+    bevelSize: 0.04,
+    bevelSegments: 3,
+    curveSegments: 12,
+  });
+  geo.rotateX(-Math.PI / 2);
+  normalizeBoxUVs(geo, 0.26);
+  return geo;
+}
+
+/** Builds an arched alabaster architectural cove frame for the Zurich suite back wall. */
+function buildArchedCoveFrameGeometry(): THREE.ExtrudeGeometry {
+  const outerW = 5.4;
+  const outerH = 5.2;
+  const archW = 2.45;
+  const archBaseH = 2.85;
+
+  const shape = new THREE.Shape();
+  shape.moveTo(-outerW, 0);
+  shape.lineTo(outerW, 0);
+  shape.lineTo(outerW, outerH);
+  shape.lineTo(-outerW, outerH);
+  shape.closePath();
+
+  const archHole = new THREE.Path();
+  archHole.moveTo(-archW, 0.15);
+  archHole.lineTo(-archW, archBaseH);
+  archHole.absarc(0, archBaseH, archW, Math.PI, 0, true);
+  archHole.lineTo(archW, 0.15);
+  archHole.closePath();
+  shape.holes.push(archHole);
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.28,
+    bevelEnabled: true,
+    bevelThickness: 0.035,
+    bevelSize: 0.03,
+    bevelSegments: 2,
+    curveSegments: 24,
+  });
+  normalizeBoxUVs(geo, 0.24);
+  return geo;
 }
 
 export function DermalLaser3DStage({
@@ -237,1841 +372,1690 @@ export function DermalLaser3DStage({
   theme,
   calibration,
   cameraMode,
+  octSliceMm,
+  octCutawayEnabled,
+  roadmapWeek,
+  selectedStratum,
   pulseCount,
   pulseTriggerId,
   blockedFlashId,
-  onSelectZone,
-  onChangeCameraMode,
+  onSelectStratum,
 }: DermalLaser3DStageProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const stageRootRef = useRef<HTMLDivElement | null>(null);
-  const [webglError, setWebglError] = useState(false);
-  const [simPaused, setSimPaused] = useState(false);
+  const [fpsLabel, setFpsLabel] = useState<string>('60 FPS · 16.7ms');
+  const [simPaused, setSimPaused] = useState<boolean>(false);
+  const [hoveredStratum, setHoveredStratum] = useState<HistologicalStratumId | null>(null);
+  const [calloutPins, setCalloutPins] = useState<ProjectedCalloutPin[]>([]);
 
-  // Refs synced into the 60fps Three.js loop without restarting the WebGL context
-  const calibrationRef = useRef(calibration);
-  const cameraModeRef = useRef(cameraMode);
-  const themeRef = useRef(theme);
-  const onSelectZoneRef = useRef(onSelectZone);
-  const onChangeCameraModeRef = useRef(onChangeCameraMode);
-  const simPausedRef = useRef(false);
-  const reducedMotionRef = useRef(false);
-  const fpsTextRef = useRef<HTMLSpanElement | null>(null);
-  const fpsDotRef = useRef<HTMLSpanElement | null>(null);
-  const resetOrbitRef = useRef<(() => void) | null>(null);
-
-  const pulseStateRef = useRef({
-    lastPulseId: pulseTriggerId,
-    pulseProgress: 1.0, // 0..1 active pulse wave; >=1 idle
-    pulseWithCryogen: calibration.cryogenOn,
-    lastBlockedId: blockedFlashId,
-    blockedProgress: 1.0,
+  const stateRef = useRef({
+    theme,
+    calibration,
+    cameraMode,
+    octSliceMm,
+    octCutawayEnabled,
+    roadmapWeek,
+    selectedStratum,
+    hoveredStratum,
+    simPaused,
+    pulseTriggerId,
+    blockedFlashId,
+    locale,
   });
 
-  // DOM refs for 60fps zero-re-render projected labels
-  const zoneLabelRefs = useRef<Record<string, HTMLButtonElement | null>>({});
-  const slabHeaderRef = useRef<HTMLDivElement | null>(null);
-  const strataLabelRefs = useRef<Record<string, HTMLDivElement | null>>({});
-  const beamDepthTagRef = useRef<HTMLDivElement | null>(null);
+  stateRef.current = {
+    theme,
+    calibration,
+    cameraMode,
+    octSliceMm,
+    octCutawayEnabled,
+    roadmapWeek,
+    selectedStratum,
+    hoveredStratum,
+    simPaused,
+    pulseTriggerId,
+    blockedFlashId,
+    locale,
+  };
 
-  const fractionalColumns = useMemo(
-    () => generateFractionalPulseGrid(calibration),
-    [calibration]
+  const onSelectStratumRef = useRef(onSelectStratum);
+  onSelectStratumRef.current = onSelectStratum;
+
+  const activeStratumSpec = useMemo(
+    () =>
+      HISTOLOGICAL_STRATA_42MM.find((s) => s.id === selectedStratum) ??
+      HISTOLOGICAL_STRATA_42MM[3],
+    [selectedStratum],
   );
-  const fractionalColumnsRef = useRef(fractionalColumns);
-
-  useEffect(() => {
-    calibrationRef.current = calibration;
-    fractionalColumnsRef.current = fractionalColumns;
-  }, [calibration, fractionalColumns]);
-
-  useEffect(() => {
-    cameraModeRef.current = cameraMode;
-  }, [cameraMode]);
-
-  useEffect(() => {
-    themeRef.current = theme;
-  }, [theme]);
-
-  useEffect(() => {
-    onSelectZoneRef.current = onSelectZone;
-  }, [onSelectZone]);
-
-  useEffect(() => {
-    onChangeCameraModeRef.current = onChangeCameraMode;
-  }, [onChangeCameraMode]);
-
-  useEffect(() => {
-    simPausedRef.current = simPaused;
-    if (fpsTextRef.current && simPaused) {
-      fpsTextRef.current.textContent = locale === 'vi' ? 'TẠM DỪNG' : 'PAUSED';
-    }
-    if (fpsDotRef.current) {
-      fpsDotRef.current.style.backgroundColor = simPaused ? 'var(--accent)' : 'var(--sage)';
-    }
-  }, [simPaused, locale]);
-
-  useEffect(() => {
-    if (pulseTriggerId > pulseStateRef.current.lastPulseId) {
-      pulseStateRef.current.lastPulseId = pulseTriggerId;
-      pulseStateRef.current.pulseProgress = 0;
-      pulseStateRef.current.pulseWithCryogen = calibrationRef.current.cryogenOn;
-    }
-  }, [pulseTriggerId]);
-
-  useEffect(() => {
-    if (blockedFlashId > pulseStateRef.current.lastBlockedId) {
-      pulseStateRef.current.lastBlockedId = blockedFlashId;
-      pulseStateRef.current.blockedProgress = 0;
-    }
-  }, [blockedFlashId]);
 
   useEffect(() => {
     const container = containerRef.current;
-    if (!container) return;
+    if (!container) return undefined;
 
-    let renderer: THREE.WebGLRenderer;
-    try {
-      renderer = new THREE.WebGLRenderer({
-        antialias: true,
-        alpha: true,
-        powerPreference: 'high-performance',
-      });
-    } catch {
-      setWebglError(true);
-      return;
-    }
-
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.06;
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    renderer.domElement.style.width = '100%';
-    renderer.domElement.style.height = '100%';
-    renderer.domElement.style.display = 'block';
-    renderer.domElement.style.touchAction = 'pan-y';
-    container.appendChild(renderer.domElement);
+    const reducedMotionQuery =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)')
+        : null;
+    let reducedMotion = reducedMotionQuery?.matches ?? false;
+    const handleMotionPref = (ev: MediaQueryListEvent) => {
+      reducedMotion = ev.matches;
+    };
+    reducedMotionQuery?.addEventListener?.('change', handleMotionPref);
 
     const scene = new THREE.Scene();
-    const initialDark = themeRef.current === 'dark';
-    let envTexture = createStudioEnvironment(renderer, initialDark);
-    scene.environment = envTexture;
-    scene.background = null;
+    scene.background = new THREE.Color(stateRef.current.theme === 'dark' ? '#0A0F18' : '#EFE8DC');
 
-    const camera = new THREE.PerspectiveCamera(
-      34,
-      Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight),
-      0.1,
-      40
+    const camera = new THREE.PerspectiveCamera(38, 16 / 10, 0.1, 60);
+    const initialPreset = CAMERA_PRESETS[stateRef.current.cameraMode];
+    camera.position.set(
+      initialPreset.target[0] + Math.sin(initialPreset.yaw) * Math.cos(initialPreset.pitch) * initialPreset.radius,
+      initialPreset.target[1] + Math.sin(initialPreset.pitch) * initialPreset.radius,
+      initialPreset.target[2] + Math.cos(initialPreset.yaw) * Math.cos(initialPreset.pitch) * initialPreset.radius,
     );
-    const startPreset = CAMERA_PRESETS[cameraModeRef.current];
-    camera.position.set(...startPreset.pos);
+    camera.lookAt(initialPreset.target[0], initialPreset.target[1], initialPreset.target[2]);
 
-    // Swiss Clinical Studio Lighting Rig (warm ivory key, blush-rose fill, pearl rim)
-    const hemiLight = new THREE.HemisphereLight(0xfffbf6, 0xdfd3c3, initialDark ? 0.85 : 1.25);
+    const runtime = new StudioStageRuntime({
+      container,
+      scene,
+      camera,
+      hasRaycast: true,
+      enablePostBloomOnHighGpu: false,
+      antialias: true,
+      alpha: false,
+      swiftshaderMinFrameIntervalMs: 185,
+      swiftshaderMaxDpr: 1.0,
+    });
+    const { renderer, registry, scratch, tierProfile } = runtime;
+    const isSwiftShader = tierProfile.tier === 'balanced-swiftshader';
+    const maxDesktopDpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (!isSwiftShader) {
+      renderer.setPixelRatio(maxDesktopDpr);
+    }
+
+    const daylightPmrem = new AtelierSoftboxPMREM(renderer);
+    const darkroomPmrem = new ObsidianLabPMREM(renderer);
+    registry.trackMany([daylightPmrem, darkroomPmrem]);
+    if (stateRef.current.theme === 'dark') {
+      darkroomPmrem.applyToScene(scene, 1.04);
+    } else {
+      daylightPmrem.applyToScene(scene, 1.08);
+    }
+
+    // Strict #245 Lighting Rig: 1 Key DirectionalLight + 1 HemisphereLight (0 extra PointLights)
+    const hemiLight = new THREE.HemisphereLight('#FFF8EE', '#8E7D6A', 1.18);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0xfff6ea, initialDark ? 1.75 : 2.05);
-    keyLight.position.set(-2.6, 3.8, 4.2);
+    const keyLight = new THREE.DirectionalLight('#FFF3E0', 2.45);
+    keyLight.position.set(4.8, 7.6, 5.8);
     keyLight.castShadow = true;
-    keyLight.shadow.mapSize.width = 1024;
-    keyLight.shadow.mapSize.height = 1024;
-    keyLight.shadow.camera.near = 1;
-    keyLight.shadow.camera.far = 14;
-    keyLight.shadow.camera.left = -3.2;
-    keyLight.shadow.camera.right = 3.2;
-    keyLight.shadow.camera.top = 2.6;
-    keyLight.shadow.camera.bottom = -2.6;
+    const shadowSize = isSwiftShader ? 512 : 2048;
+    keyLight.shadow.mapSize.set(shadowSize, shadowSize);
+    keyLight.shadow.camera.near = 1.0;
+    keyLight.shadow.camera.far = 24.0;
+    keyLight.shadow.camera.left = -5.2;
+    keyLight.shadow.camera.right = 5.2;
+    keyLight.shadow.camera.top = 5.2;
+    keyLight.shadow.camera.bottom = -3.8;
     keyLight.shadow.bias = -0.0005;
+    keyLight.shadow.normalBias = 0.025;
     scene.add(keyLight);
 
-    const roseFillLight = new THREE.DirectionalLight(0xf6dfd7, initialDark ? 0.72 : 1.0);
-    roseFillLight.position.set(3.4, 1.4, 2.5);
-    scene.add(roseFillLight);
+    // -----------------------------------------------------------------------
+    // Procedural PBR Material Foundry (7 procedural PBR stacks, 0 clearcoat)
+    // -----------------------------------------------------------------------
+    const pbrSize: 256 | 512 = isSwiftShader ? 256 : 512;
+    const travertinePbr = createItalianTravertinePbr({
+      size: pbrSize,
+      seed: 108,
+      repeatX: 2.2,
+      repeatY: 2.2,
+      normalStrength: 0.48,
+      registry,
+    });
+    const champagnePbr = createBrushedMetalPbr({
+      size: pbrSize,
+      preset: 'champagne-gold',
+      seed: 304,
+      registry,
+    });
+    const titaniumPbr = createBrushedMetalPbr({
+      size: pbrSize,
+      preset: 'brushed-titanium',
+      seed: 311,
+      registry,
+    });
+    const obsidianPbr = createBrushedMetalPbr({
+      size: pbrSize,
+      preset: 'anodized-obsidian',
+      seed: 319,
+      registry,
+    });
+    const walnutPbr = createArchitecturalWoodPbr({
+      size: pbrSize,
+      preset: 'walnut-slat',
+      seed: 612,
+      planks: 10,
+      registry,
+    });
+    const breadboardPbr = createOpticalBreadboardPbr({
+      size: pbrSize,
+      holesPerTile: 8,
+      seed: 709,
+      repeatX: 2,
+      repeatY: 2,
+      registry,
+    });
+    const dermalReliefPbr = createDermalMicroReliefPbr(256, registry);
 
-    const rimLight = new THREE.DirectionalLight(0xffffff, initialDark ? 1.0 : 1.15);
-    rimLight.position.set(-1.5, 2.4, -3.6);
-    scene.add(rimLight);
-
-    // Subtle studio contact shadow disc
-    const shadowTex = createRadialSpriteTexture(
-      'rgba(45, 34, 24, 0.22)',
-      'rgba(45, 34, 24, 0.08)',
-      'rgba(45, 34, 24, 0.0)'
+    const travertineMat = registry.track(
+      new THREE.MeshStandardMaterial({
+        map: travertinePbr.map,
+        normalMap: travertinePbr.normalMap,
+        normalScale: new THREE.Vector2(0.22, 0.22),
+        roughnessMap: travertinePbr.roughnessMap,
+        roughness: 0.74,
+        metalness: 0.04,
+        color: new THREE.Color('#F3ECE0'),
+      }),
     );
-    const shadowDisc = new THREE.Mesh(
-      new THREE.PlaneGeometry(3.4, 3.4),
-      new THREE.MeshBasicMaterial({
-        map: shadowTex,
+    const consoleLimestoneMat = registry.track(
+      new THREE.MeshStandardMaterial({
+        map: travertinePbr.map,
+        normalMap: travertinePbr.normalMap,
+        normalScale: new THREE.Vector2(0.22, 0.22),
+        roughnessMap: travertinePbr.roughnessMap,
+        roughness: 0.58,
+        metalness: 0.05,
+        color: new THREE.Color('#ECE3D4'),
+      }),
+    );
+    const champagneMat = registry.track(
+      new THREE.MeshStandardMaterial({
+        map: champagnePbr.map,
+        normalMap: champagnePbr.normalMap,
+        normalScale: new THREE.Vector2(0.16, 0.16),
+        roughnessMap: champagnePbr.roughnessMap,
+        metalnessMap: champagnePbr.metalnessMap,
+        roughness: 0.24,
+        metalness: 0.92,
+      }),
+    );
+    const titaniumMat = registry.track(
+      new THREE.MeshStandardMaterial({
+        map: titaniumPbr.map,
+        normalMap: titaniumPbr.normalMap,
+        normalScale: new THREE.Vector2(0.16, 0.16),
+        roughnessMap: titaniumPbr.roughnessMap,
+        metalnessMap: titaniumPbr.metalnessMap,
+        roughness: 0.28,
+        metalness: 0.9,
+      }),
+    );
+    const obsidianMat = registry.track(
+      new THREE.MeshStandardMaterial({
+        map: obsidianPbr.map,
+        normalMap: obsidianPbr.normalMap,
+        normalScale: new THREE.Vector2(0.16, 0.16),
+        roughnessMap: obsidianPbr.roughnessMap,
+        metalnessMap: obsidianPbr.metalnessMap,
+        roughness: 0.36,
+        metalness: 0.84,
+      }),
+    );
+    const walnutMat = registry.track(
+      new THREE.MeshStandardMaterial({
+        map: walnutPbr.map,
+        normalMap: walnutPbr.normalMap,
+        normalScale: new THREE.Vector2(0.26, 0.26),
+        roughnessMap: walnutPbr.roughnessMap,
+        roughness: 0.54,
+        metalness: 0.06,
+      }),
+    );
+    const breadboardMat = registry.track(
+      new THREE.MeshStandardMaterial({
+        map: breadboardPbr.map,
+        normalMap: breadboardPbr.normalMap,
+        normalScale: new THREE.Vector2(0.25, 0.25),
+        roughnessMap: breadboardPbr.roughnessMap,
+        metalnessMap: breadboardPbr.metalnessMap,
+        roughness: 0.42,
+        metalness: 0.78,
+      }),
+    );
+    // Custom Shader #5: ArchCoveBackdropGLSL radial gallery sconce (zero flat blue wall in darkroom!)
+    const archCoveMat = registry.track(createArchCoveBackdropMaterial());
+    archCoveMat.uniforms.uDarkroomMode.value = stateRef.current.theme === 'dark' ? 1.0 : 0.0;
+    (archCoveMat.uniforms.uBeamTint.value as THREE.Color).set(
+      stateRef.current.calibration.wavelength.beamHex,
+    );
+
+    const vitrineBackMat = registry.track(
+      new THREE.MeshStandardMaterial({
+        color: new THREE.Color(stateRef.current.theme === 'dark' ? '#131B29' : '#F6EFE2'),
+        emissive: new THREE.Color(stateRef.current.theme === 'dark' ? '#1B2738' : '#FFE8C4'),
+        emissiveIntensity: stateRef.current.theme === 'dark' ? 0.28 : 0.42,
+        roughness: 0.85,
+        metalness: 0.0,
+      }),
+    );
+    const smokedGlassMat = registry.track(
+      new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#384656'),
+        roughness: 0.14,
+        metalness: 0.32,
         transparent: true,
-        depthWrite: false,
-      })
+        opacity: 0.24,
+      }),
     );
-    shadowDisc.rotation.x = -Math.PI / 2;
-    shadowDisc.position.set(BUST_OFFSET.x, -1.525, BUST_OFFSET.z);
-    scene.add(shadowDisc);
+    const sapphireLensMat = registry.track(
+      new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#B5DCFF'),
+        emissive: new THREE.Color('#3B82F6'),
+        emissiveIntensity: 0.48,
+        roughness: 0.08,
+        metalness: 0.22,
+        transparent: true,
+        opacity: 0.82,
+      }),
+    );
 
-    // =========================================================================
-    // 1. SCULPTED PEARLESCENT ALABASTER 3D FACIAL BUST + CHAMPAGNE PEDESTAL
-    // =========================================================================
-    const bustRoot = new THREE.Group();
-    bustRoot.position.copy(BUST_OFFSET);
-    bustRoot.rotation.y = BUST_ROT_Y;
-    scene.add(bustRoot);
+    // -----------------------------------------------------------------------
+    // 1. Sunlit Zurich Architectural Dermatology Suite Enclosure
+    // -----------------------------------------------------------------------
+    const suiteGroup = new THREE.Group();
+    scene.add(suiteGroup);
 
-    const bustGeo = buildSculptedAlabasterBustGeometry();
-    const alabasterMat = new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color('#F7EFE6'),
-      roughness: 0.25,
-      metalness: 0.02,
-      clearcoat: 0.44,
-      clearcoatRoughness: 0.22,
-      sheen: 0.58,
-      sheenColor: new THREE.Color('#F3D6CC'),
-      sheenRoughness: 0.46,
-      iridescence: 0.12,
-      iridescenceIOR: 1.32,
-      envMapIntensity: 1.15,
-    });
-    const bustMesh = new THREE.Mesh(bustGeo, alabasterMat);
-    bustMesh.castShadow = true;
-    bustMesh.receiveShadow = true;
-    bustRoot.add(bustMesh);
+    const floorGeo = registry.track(new THREE.PlaneGeometry(26, 22));
+    const floorMesh = new THREE.Mesh(floorGeo, travertineMat);
+    floorMesh.rotation.x = -Math.PI / 2;
+    floorMesh.position.y = -1.68;
+    floorMesh.receiveShadow = true;
+    suiteGroup.add(floorMesh);
 
-    // Hairline Swiss Champagne Topographic Contour Lines hugging the alabaster bust
-    const contourMat = new THREE.LineBasicMaterial({
-      color: 0xb7935c,
-      transparent: true,
-      opacity: 0.22,
-    });
-    const browSamples: Array<{ theta: number; v: number }> = [];
-    const cheekSamples: Array<{ theta: number; v: number }> = [];
-    const jawSamples: Array<{ theta: number; v: number }> = [];
-    for (let i = -24; i <= 24; i += 1) {
-      const th = (i / 24) * 1.12;
-      browSamples.push({ theta: th, v: 0.72 + 0.015 * Math.cos(th * 2.1) });
-      cheekSamples.push({ theta: th, v: 0.555 - 0.015 * Math.cos(th * 1.8) });
-      jawSamples.push({ theta: th, v: 0.35 + 0.06 * Math.abs(th) });
-    }
-    const meridianSamples: Array<{ theta: number; v: number }> = [];
-    for (let i = 0; i <= 36; i += 1) {
-      meridianSamples.push({ theta: 0, v: 0.28 + (i / 36) * 0.68 });
-    }
-    bustRoot.add(new THREE.Line(buildTopographicContourLine(browSamples), contourMat));
-    bustRoot.add(new THREE.Line(buildTopographicContourLine(cheekSamples), contourMat));
-    bustRoot.add(new THREE.Line(buildTopographicContourLine(jawSamples), contourMat));
-    bustRoot.add(new THREE.Line(buildTopographicContourLine(meridianSamples), contourMat));
+    const plinthGeo = registry.track(buildConsolePlinthGeometry());
+    const plinthMesh = new THREE.Mesh(plinthGeo, consoleLimestoneMat);
+    plinthMesh.position.set(0, -1.24, -0.08);
+    plinthMesh.receiveShadow = true;
+    plinthMesh.castShadow = true;
+    suiteGroup.add(plinthMesh);
 
-    // Brushed Champagne Gold & Travertine Pedestal
-    const champagneGoldMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#C8A770'),
-      metalness: 0.84,
-      roughness: 0.26,
-      envMapIntensity: 1.35,
-    });
-    const travertineMat = new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color('#EFE7DC'),
-      roughness: 0.42,
-      metalness: 0.04,
-      clearcoat: 0.18,
-    });
-
-    const pedestalPts = [
-      new THREE.Vector2(0.0, -1.6),
-      new THREE.Vector2(0.92, -1.6),
-      new THREE.Vector2(0.95, -1.54),
-      new THREE.Vector2(0.84, -1.48),
-      new THREE.Vector2(0.76, -1.42),
-      new THREE.Vector2(0.68, -1.32),
-      new THREE.Vector2(0.74, -1.24),
-      new THREE.Vector2(0.76, -1.16),
-      new THREE.Vector2(0.0, -1.16),
-    ];
-    const pedestalGeo = new THREE.LatheGeometry(pedestalPts, 64);
-    const pedestalMesh = new THREE.Mesh(pedestalGeo, travertineMat);
-    pedestalMesh.position.y = 0.02;
+    const pedestalGeo = registry.track(new THREE.BoxGeometry(7.2, 0.48, 3.8));
+    const pedestalMesh = new THREE.Mesh(pedestalGeo, obsidianMat);
+    pedestalMesh.position.set(0, -1.46, -0.18);
     pedestalMesh.receiveShadow = true;
-    bustRoot.add(pedestalMesh);
+    suiteGroup.add(pedestalMesh);
 
-    const goldRingUpper = new THREE.Mesh(
-      new THREE.TorusGeometry(0.76, 0.018, 16, 64),
-      champagneGoldMat
+    const trimGeo = registry.track(new THREE.BoxGeometry(9.08, 0.036, 0.05));
+    const trimMesh = new THREE.Mesh(trimGeo, champagneMat);
+    trimMesh.position.set(0, -1.03, 2.58);
+    suiteGroup.add(trimMesh);
+
+    const breadboardGeo = registry.track(new THREE.BoxGeometry(3.85, 0.04, 2.75));
+    const breadboardMesh = new THREE.Mesh(breadboardGeo, breadboardMat);
+    breadboardMesh.position.set(0, -0.85, -0.12);
+    breadboardMesh.receiveShadow = true;
+    suiteGroup.add(breadboardMesh);
+
+    const archWallGeo = registry.track(buildArchedCoveFrameGeometry());
+    const archWallMesh = new THREE.Mesh(archWallGeo, travertineMat);
+    archWallMesh.position.set(0, -1.68, -2.55);
+    archWallMesh.receiveShadow = true;
+    suiteGroup.add(archWallMesh);
+
+    const nicheGeo = registry.track(new THREE.PlaneGeometry(6.0, 5.4));
+    const nicheMesh = new THREE.Mesh(nicheGeo, archCoveMat);
+    nicheMesh.position.set(0, 0.95, -2.86);
+    suiteGroup.add(nicheMesh);
+
+    const archTrimGeo = registry.track(
+      new THREE.TorusGeometry(2.48, 0.038, 10, 40, Math.PI),
     );
-    goldRingUpper.rotation.x = Math.PI / 2;
-    goldRingUpper.position.y = -1.15;
-    bustRoot.add(goldRingUpper);
+    const archTrimMesh = new THREE.Mesh(archTrimGeo, champagneMat);
+    archTrimMesh.position.set(0, 1.17, -2.25);
+    suiteGroup.add(archTrimMesh);
 
-    const goldRingLower = new THREE.Mesh(
-      new THREE.TorusGeometry(0.93, 0.014, 16, 64),
-      champagneGoldMat
-    );
-    goldRingLower.rotation.x = Math.PI / 2;
-    goldRingLower.position.y = -1.52;
-    bustRoot.add(goldRingLower);
+    // Instanced Fluted Jura-Limestone Pilasters (24 flutes = 1 draw call)
+    const fluteGeo = registry.track(new THREE.CylinderGeometry(0.068, 0.068, 5.1, 10));
+    const fluteMesh = new THREE.InstancedMesh(fluteGeo, travertineMat, 24);
+    fluteMesh.receiveShadow = true;
+    for (let i = 0; i < 12; i += 1) {
+      scratch.mat4A.makeTranslation(-4.45 + i * 0.155, 0.85, -2.26);
+      fluteMesh.setMatrixAt(i, scratch.mat4A);
+      scratch.mat4A.makeTranslation(2.65 + i * 0.155, 0.85, -2.26);
+      fluteMesh.setMatrixAt(12 + i, scratch.mat4A);
+    }
+    fluteMesh.instanceMatrix.needsUpdate = true;
+    suiteGroup.add(fluteMesh);
 
-    // 36 engraved radial graduation tick marks on the pedestal bevel
-    const tickPositions: number[] = [];
-    for (let i = 0; i < 36; i += 1) {
-      const a = (i / 36) * Math.PI * 2;
-      const rIn = 0.81;
-      const rOut = i % 3 === 0 ? 0.9 : 0.86;
-      tickPositions.push(
-        Math.cos(a) * rIn,
-        -1.465,
-        Math.sin(a) * rIn,
-        Math.cos(a) * rOut,
-        -1.505,
-        Math.sin(a) * rOut
+    // Instanced Swiss Walnut Acoustic Wall Screen (Right architectural bay = 1 draw call)
+    const slatGeo = registry.track(new THREE.BoxGeometry(0.07, 4.75, 0.16));
+    const slatMesh = new THREE.InstancedMesh(slatGeo, walnutMat, 14);
+    slatMesh.castShadow = true;
+    slatMesh.receiveShadow = true;
+    for (let i = 0; i < 14; i += 1) {
+      const ang = -0.32;
+      scratch.quatA.setFromAxisAngle(scratch.vec3B.set(0, 1, 0), ang);
+      scratch.vec3A.set(3.25 + i * 0.155 * Math.cos(ang), 0.72, -1.78 + i * 0.155 * Math.sin(ang));
+      scratch.vec3C.set(1, 1, 1);
+      scratch.mat4A.compose(scratch.vec3A, scratch.quatA, scratch.vec3C);
+      slatMesh.setMatrixAt(i, scratch.mat4A);
+    }
+    slatMesh.instanceMatrix.needsUpdate = true;
+    suiteGroup.add(slatMesh);
+
+    // Smoked-Glass Wavelength Lens-Cartridge Vitrine (Left architectural bay)
+    const vitrineGroup = new THREE.Group();
+    vitrineGroup.position.set(-2.92, 0.35, -1.35);
+    vitrineGroup.rotation.y = 0.42;
+    suiteGroup.add(vitrineGroup);
+
+    const vitrineOuterGeo = registry.track(new THREE.BoxGeometry(1.24, 2.02, 0.42));
+    const vitrineOuter = new THREE.Mesh(vitrineOuterGeo, obsidianMat);
+    vitrineOuter.position.z = -0.15;
+    vitrineOuter.castShadow = true;
+    vitrineGroup.add(vitrineOuter);
+
+    // Warm backlit interior plate so the 3 wavelength cartridges pop cleanly through smoked glass
+    const vitrineInnerGeo = registry.track(new THREE.PlaneGeometry(1.08, 1.86));
+    const vitrineInner = new THREE.Mesh(vitrineInnerGeo, vitrineBackMat);
+    vitrineInner.position.z = 0.065;
+    vitrineGroup.add(vitrineInner);
+
+    const vitrineDoorGeo = registry.track(new THREE.BoxGeometry(1.14, 1.9, 0.025));
+    const vitrineDoor = new THREE.Mesh(vitrineDoorGeo, smokedGlassMat);
+    vitrineDoor.position.z = 0.24;
+    vitrineGroup.add(vitrineDoor);
+
+    const cartridgeWavelengths = [
+      { wl: 532, y: 0.56, hex: '#10B981' },
+      { wl: 755, y: 0.0, hex: '#E11D48' },
+      { wl: 1064, y: -0.56, hex: '#D97706' },
+    ] as const;
+    const cartridgeCoreMats = new Map<number, THREE.MeshStandardMaterial>();
+    const cartridgeBodyGeo = registry.track(new THREE.CylinderGeometry(0.115, 0.115, 0.52, 18));
+    const cartridgeCoreGeo = registry.track(new THREE.CylinderGeometry(0.076, 0.076, 0.28, 16));
+    const shelfGeo = registry.track(new THREE.BoxGeometry(1.06, 0.026, 0.28));
+
+    for (const item of cartridgeWavelengths) {
+      const shelf = new THREE.Mesh(shelfGeo, champagneMat);
+      shelf.position.set(0, item.y - 0.16, 0.12);
+      vitrineGroup.add(shelf);
+
+      const barrel = new THREE.Mesh(cartridgeBodyGeo, titaniumMat);
+      barrel.rotation.z = Math.PI / 2;
+      barrel.position.set(0, item.y, 0.12);
+      vitrineGroup.add(barrel);
+
+      const coreMat = registry.track(
+        new THREE.MeshStandardMaterial({
+          color: new THREE.Color(item.hex),
+          emissive: new THREE.Color(item.hex),
+          emissiveIntensity: item.wl === 755 ? 1.65 : 0.6,
+          roughness: 0.16,
+          metalness: 0.1,
+        }),
       );
+      cartridgeCoreMats.set(item.wl, coreMat);
+      const core = new THREE.Mesh(cartridgeCoreGeo, coreMat);
+      core.rotation.z = Math.PI / 2;
+      core.position.set(0, item.y, 0.17);
+      vitrineGroup.add(core);
     }
-    const tickGeo = new THREE.BufferGeometry();
-    tickGeo.setAttribute('position', new THREE.Float32BufferAttribute(tickPositions, 3));
-    bustRoot.add(
-      new THREE.LineSegments(
-        tickGeo,
-        new THREE.LineBasicMaterial({ color: 0xa68248, transparent: true, opacity: 0.55 })
-      )
+
+    // -----------------------------------------------------------------------
+    // 2. Brushed Champagne-Titanium Zeiss/Leica OCT Microscope Plinth
+    // -----------------------------------------------------------------------
+    const microscopeGroup = new THREE.Group();
+    scene.add(microscopeGroup);
+
+    const baseProfile = [
+      new THREE.Vector2(0.0, 0.0),
+      new THREE.Vector2(1.58, 0.0),
+      new THREE.Vector2(1.62, 0.04),
+      new THREE.Vector2(1.52, 0.12),
+      new THREE.Vector2(1.36, 0.15),
+      new THREE.Vector2(1.32, 0.2),
+      new THREE.Vector2(0.0, 0.2),
+    ];
+    const microscopeBaseGeo = registry.track(new THREE.LatheGeometry(baseProfile, 40));
+    const microscopeBase = new THREE.Mesh(microscopeBaseGeo, titaniumMat);
+    microscopeBase.position.set(0, -0.84, -0.05);
+    microscopeBase.castShadow = true;
+    microscopeBase.receiveShadow = true;
+    microscopeGroup.add(microscopeBase);
+
+    const stageDeckGeo = registry.track(new THREE.BoxGeometry(2.68, 0.11, 1.98));
+    const stageDeck = new THREE.Mesh(stageDeckGeo, obsidianMat);
+    stageDeck.position.set(0, -0.78, 0);
+    stageDeck.castShadow = true;
+    stageDeck.receiveShadow = true;
+    microscopeGroup.add(stageDeck);
+
+    // 4 low-profile champagne-gold corner specimen retention clips (open front view!)
+    const clipGeo = registry.track(new THREE.BoxGeometry(0.16, 0.14, 0.16));
+    const clipInst = new THREE.InstancedMesh(clipGeo, champagneMat, 4);
+    const clipCorners = [
+      [-BLOCK_W * 0.5 - 0.04, -0.72, BLOCK_D * 0.5 + 0.04],
+      [BLOCK_W * 0.5 + 0.04, -0.72, BLOCK_D * 0.5 + 0.04],
+      [-BLOCK_W * 0.5 - 0.04, -0.72, -BLOCK_D * 0.5 - 0.04],
+      [BLOCK_W * 0.5 + 0.04, -0.72, -BLOCK_D * 0.5 - 0.04],
+    ] as const;
+    for (let i = 0; i < 4; i += 1) {
+      scratch.mat4A.makeTranslation(clipCorners[i][0], clipCorners[i][1], clipCorners[i][2]);
+      clipInst.setMatrixAt(i, scratch.mat4A);
+    }
+    clipInst.instanceMatrix.needsUpdate = true;
+    microscopeGroup.add(clipInst);
+
+    // Knurled champagne-gold XYZ micrometer vernier drums
+    const drumGeo = registry.track(new THREE.CylinderGeometry(0.11, 0.11, 0.34, 24));
+    const drumX = new THREE.Mesh(drumGeo, champagneMat);
+    drumX.rotation.z = Math.PI / 2;
+    drumX.position.set(-1.52, -0.77, 0.38);
+    drumX.castShadow = true;
+    microscopeGroup.add(drumX);
+
+    const drumZ = new THREE.Mesh(drumGeo, champagneMat);
+    drumZ.rotation.x = Math.PI / 2;
+    drumZ.position.set(-0.88, -0.77, 1.16);
+    drumZ.castShadow = true;
+    microscopeGroup.add(drumZ);
+
+    // Swept Curved Zeiss/Leica Titanium C-Arm Optical Bridge (cantilevers FORWARD over specimen!)
+    const cArmGeo = registry.track(buildMicroscopeCArmGeometry());
+    const cArmMesh = new THREE.Mesh(cArmGeo, titaniumMat);
+    cArmMesh.position.set(0, -0.84, -1.18);
+    cArmMesh.castShadow = true;
+    cArmMesh.receiveShadow = true;
+    microscopeGroup.add(cArmMesh);
+
+    // Overhead OCT Confocal Objective Turret + Champagne Flange (bolted flush under C-Arm head!)
+    const OCT_HEAD_X = 0.0;
+    const OCT_HEAD_Z = -0.28;
+
+    const turretFlangeGeo = registry.track(new THREE.CylinderGeometry(0.3, 0.28, 0.09, 28));
+    const turretFlange = new THREE.Mesh(turretFlangeGeo, champagneMat);
+    turretFlange.position.set(OCT_HEAD_X, 1.48, OCT_HEAD_Z);
+    microscopeGroup.add(turretFlange);
+
+    const turretGeo = registry.track(new THREE.CylinderGeometry(0.25, 0.2, 0.28, 28));
+    const turretMesh = new THREE.Mesh(turretGeo, obsidianMat);
+    turretMesh.position.set(OCT_HEAD_X, 1.32, OCT_HEAD_Z);
+    turretMesh.castShadow = true;
+    microscopeGroup.add(turretMesh);
+
+    const objLensGeo = registry.track(new THREE.CylinderGeometry(0.11, 0.08, 0.18, 24));
+    const objLens = new THREE.Mesh(objLensGeo, champagneMat);
+    objLens.position.set(OCT_HEAD_X, 1.11, OCT_HEAD_Z);
+    microscopeGroup.add(objLens);
+
+    const octRingGeo = registry.track(new THREE.TorusGeometry(0.135, 0.015, 10, 32));
+    const octRingMat = registry.track(
+      new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#DDF5FF'),
+        emissive: new THREE.Color('#7DD3FC'),
+        emissiveIntensity: 1.35,
+        roughness: 0.2,
+        metalness: 0.1,
+      }),
     );
+    const octRing = new THREE.Mesh(octRingGeo, octRingMat);
+    octRing.rotation.x = Math.PI / 2;
+    octRing.position.set(OCT_HEAD_X, 1.03, OCT_HEAD_Z);
+    microscopeGroup.add(octRing);
 
-    // 5 Clickable 3D Facial Zone Beacons mounted flush on the alabaster surface
-    interface ZoneVisualEntry {
-      zoneId: FacialZoneId;
-      group: THREE.Group;
-      ringMat: THREE.MeshStandardMaterial;
-      dotMat: THREE.MeshStandardMaterial;
-      haloMesh: THREE.Mesh;
-      haloMat: THREE.MeshBasicMaterial;
-      hitMesh: THREE.Mesh;
-      localPos: THREE.Vector3;
-      localNormal: THREE.Vector3;
+    // Graduated 0.0mm - 4.2mm Optical Depth Scale Ruler Ticks (InstancedMesh = 1 draw call)
+    const tickGeo = registry.track(new THREE.BoxGeometry(0.14, 0.016, 0.025));
+    const tickMesh = new THREE.InstancedMesh(tickGeo, champagneMat, 9);
+    for (let i = 0; i < 9; i += 1) {
+      const mm = i * 0.5;
+      const wy = depthMmToWorldY(mm);
+      const isMajor = i % 2 === 0;
+      scratch.vec3A.set(-BLOCK_W * 0.5 - 0.16, wy, BLOCK_D * 0.5 + 0.05);
+      scratch.quatA.identity();
+      scratch.vec3C.set(isMajor ? 1.25 : 0.72, 1, 1);
+      scratch.mat4A.compose(scratch.vec3A, scratch.quatA, scratch.vec3C);
+      tickMesh.setMatrixAt(i, scratch.mat4A);
     }
+    tickMesh.instanceMatrix.needsUpdate = true;
+    microscopeGroup.add(tickMesh);
 
-    const zoneVisuals: ZoneVisualEntry[] = [];
-    const hitMeshes: THREE.Object3D[] = [];
-    const zAxis = new THREE.Vector3(0, 0, 1);
+    const scaleMastGeo = registry.track(new THREE.CylinderGeometry(0.014, 0.014, BLOCK_H + 0.14, 10));
+    const scaleMast = new THREE.Mesh(scaleMastGeo, obsidianMat);
+    scaleMast.position.set(-BLOCK_W * 0.5 - 0.24, BLOCK_CENTER_Y, BLOCK_D * 0.5 + 0.05);
+    microscopeGroup.add(scaleMast);
 
-    for (const zone of FACIAL_TREATMENT_ZONES) {
-      const localPos = new THREE.Vector3(...zone.targetPosition);
-      const localNormal = new THREE.Vector3(...zone.surfaceNormal).normalize();
+    // -----------------------------------------------------------------------
+    // 3. Museum-Grade 4.2mm Open Living Histological Dermal Cross-Section Twin
+    // -----------------------------------------------------------------------
+    const dermalGroup = new THREE.Group();
+    dermalGroup.position.set(0, BLOCK_CENTER_Y, 0);
+    scene.add(dermalGroup);
 
-      const g = new THREE.Group();
-      g.position.copy(localPos).addScaledVector(localNormal, 0.011);
-      g.quaternion.setFromUnitVectors(zAxis, localNormal);
+    // Custom Shader #1: SubsurfaceDermalTissueGLSL (optical light-sheet cutaway!)
+    const dermalBlockGeo = registry.track(buildSculptedDermalBlockGeometry());
+    const subsurfaceMat = registry.track(
+      createSubsurfaceDermalMaterial({
+        epidermisHex: stateRef.current.calibration.epidermalMelaninHex,
+        beamHex: stateRef.current.calibration.wavelength.beamHex,
+      }),
+    );
+    const dermalBlockMesh = new THREE.Mesh(dermalBlockGeo, subsurfaceMat);
+    dermalBlockMesh.castShadow = true;
+    dermalBlockMesh.receiveShadow = true;
+    dermalBlockMesh.renderOrder = 2;
+    dermalGroup.add(dermalBlockMesh);
 
-      const ringMat = new THREE.MeshStandardMaterial({
-        color: 0xb89254,
-        emissive: 0x9a7842,
-        emissiveIntensity: 0.3,
-        metalness: 0.72,
-        roughness: 0.25,
-      });
-      const ringMesh = new THREE.Mesh(new THREE.TorusGeometry(0.056, 0.007, 12, 32), ringMat);
-      g.add(ringMesh);
+    // Custom Shader #2: SectionCutawayGLSL open-front rear cradle backrest
+    const casingGeo = registry.track(buildCutawaySpecimenCasingGeometry());
+    const sectionCutMat = registry.track(
+      createSectionCutawayMaterial({
+        baseColorHex: '#C7BDAE',
+        pocheColorHex: '#252320',
+        rimColorHex: '#E4BC6E',
+        rimWidth: 0.085,
+        cutHeight: BLOCK_TOP_Y + 0.2,
+        cutEnabled: false,
+      }),
+    );
+    const casingMesh = new THREE.Mesh(casingGeo, sectionCutMat);
+    casingMesh.castShadow = true;
+    casingMesh.receiveShadow = true;
+    dermalGroup.add(casingMesh);
 
-      const dotMat = new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        emissive: 0xc5a268,
-        emissiveIntensity: 0.65,
-        roughness: 0.15,
-      });
-      const dotMesh = new THREE.Mesh(new THREE.SphereGeometry(0.019, 16, 16), dotMat);
-      g.add(dotMesh);
+    // Precision Champagne-Gold Optical Biopsy Corner Rails (frames specimen cleanly!)
+    const cornerRailGeo = registry.track(new THREE.BoxGeometry(0.022, BLOCK_H + 0.02, 0.022));
+    const cornerRailInst = new THREE.InstancedMesh(cornerRailGeo, champagneMat, 4);
+    const railCorners = [
+      [-BLOCK_W * 0.5 - 0.008, 0, BLOCK_D * 0.5 + 0.008],
+      [BLOCK_W * 0.5 + 0.008, 0, BLOCK_D * 0.5 + 0.008],
+      [-BLOCK_W * 0.5 - 0.008, 0, -BLOCK_D * 0.5 - 0.008],
+      [BLOCK_W * 0.5 + 0.008, 0, -BLOCK_D * 0.5 - 0.008],
+    ] as const;
+    for (let i = 0; i < 4; i += 1) {
+      scratch.mat4A.makeTranslation(railCorners[i][0], railCorners[i][1], railCorners[i][2]);
+      cornerRailInst.setMatrixAt(i, scratch.mat4A);
+    }
+    cornerRailInst.instanceMatrix.needsUpdate = true;
+    dermalGroup.add(cornerRailInst);
 
-      const haloMat = new THREE.MeshBasicMaterial({
-        color: 0xbe123c,
+    const trayTrimGeo = registry.track(new THREE.BoxGeometry(BLOCK_W + 0.05, 0.032, 0.032));
+    const trayTrimFront = new THREE.Mesh(trayTrimGeo, champagneMat);
+    trayTrimFront.position.set(0, -BLOCK_H * 0.5 - 0.008, BLOCK_D * 0.5 + 0.008);
+    dermalGroup.add(trayTrimFront);
+
+    // Illuminated OCT Optical Scan Plane Sheet
+    const octScanGeo = registry.track(new THREE.PlaneGeometry(BLOCK_W + 0.26, BLOCK_D + 0.26));
+    const octScanMat = registry.track(
+      new THREE.MeshBasicMaterial({
+        color: new THREE.Color('#F59E0B'),
         transparent: true,
-        opacity: 0.0,
+        opacity: 0.22,
         side: THREE.DoubleSide,
         depthWrite: false,
-      });
-      const haloMesh = new THREE.Mesh(new THREE.RingGeometry(0.068, 0.088, 32), haloMat);
-      g.add(haloMesh);
-
-      // Generous invisible raycast collider for direct 3D clicks on the bust
-      const hitMesh = new THREE.Mesh(
-        new THREE.SphereGeometry(0.145, 12, 12),
-        new THREE.MeshBasicMaterial({ visible: false })
-      );
-      hitMesh.userData.zoneId = zone.id;
-      g.add(hitMesh);
-      hitMeshes.push(hitMesh);
-
-      bustRoot.add(g);
-      zoneVisuals.push({
-        zoneId: zone.id,
-        group: g,
-        ringMat,
-        dotMat,
-        haloMesh,
-        haloMat,
-        hitMesh,
-        localPos,
-        localNormal,
-      });
-    }
-
-    // Active Surface Laser Impact Ripple & Thermal Glow Disc (placed at active target)
-    const impactGroup = new THREE.Group();
-    scene.add(impactGroup);
-
-    const impactGlowTex = createRadialSpriteTexture(
-      'rgba(255, 255, 255, 0.95)',
-      'rgba(255, 255, 255, 0.35)',
-      'rgba(255, 255, 255, 0.0)'
+      }),
     );
-    const impactGlowMat = new THREE.MeshBasicMaterial({
-      map: impactGlowTex,
-      color: 0xfb7185,
-      transparent: true,
-      opacity: 0.18,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-    const impactGlowDisc = new THREE.Mesh(new THREE.PlaneGeometry(0.26, 0.26), impactGlowMat);
-    impactGroup.add(impactGlowDisc);
+    const octScanPlane = new THREE.Mesh(octScanGeo, octScanMat);
+    octScanPlane.rotation.x = -Math.PI / 2;
+    octScanPlane.visible = false;
+    dermalGroup.add(octScanPlane);
 
-    const impactWaveMat = new THREE.MeshBasicMaterial({
-      color: 0xfb7185,
-      transparent: true,
-      opacity: 0,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const impactWaveRing = new THREE.Mesh(new THREE.RingGeometry(0.06, 0.09, 36), impactWaveMat);
-    impactGroup.add(impactWaveRing);
-
-    const interlockShieldMat = new THREE.MeshBasicMaterial({
-      color: 0xd9483b,
-      transparent: true,
-      opacity: 0,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const interlockShieldRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.085, 0.135, 6),
-      interlockShieldMat
-    );
-    impactGroup.add(interlockShieldRing);
-
-    // =========================================================================
-    // 2. ARTICULATED 3D SWISS SAPPHIRE LASER HANDPIECE + FIBER-OPTIC UMBILICAL
-    // =========================================================================
-    const handpieceGroup = new THREE.Group();
-    scene.add(handpieceGroup);
-
-    const ceramicMat = new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color('#FAF7F2'),
-      roughness: 0.2,
-      metalness: 0.04,
-      clearcoat: 0.65,
-      clearcoatRoughness: 0.15,
-    });
-    const titaniumMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#B9C0C8'),
-      metalness: 0.88,
-      roughness: 0.22,
-    });
-    const sapphireTipMat = new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color('#E3F1FF'),
-      roughness: 0.05,
-      metalness: 0.05,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.05,
-      transparent: true,
-      opacity: 0.74,
-      envMapIntensity: 1.8,
-    });
-    const handpieceLedMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#E11D48'),
-      emissive: new THREE.Color('#E11D48'),
-      emissiveIntensity: 1.6,
-      roughness: 0.18,
-    });
-
-    // Ergonomic sculpted handpiece body oriented along +Z (tip apex at z = 0 pointing toward -Z)
-    const bodyProfile = [
-      new THREE.Vector2(0.045, 0.11),
-      new THREE.Vector2(0.068, 0.16),
-      new THREE.Vector2(0.082, 0.28),
-      new THREE.Vector2(0.094, 0.48),
-      new THREE.Vector2(0.088, 0.72),
-      new THREE.Vector2(0.068, 0.9),
-      new THREE.Vector2(0.042, 0.96),
-    ];
-    const bodyGeo = new THREE.LatheGeometry(bodyProfile, 36);
-    bodyGeo.rotateX(Math.PI / 2);
-    const bodyMesh = new THREE.Mesh(bodyGeo, ceramicMat);
-    bodyMesh.castShadow = true;
-    handpieceGroup.add(bodyMesh);
-
-    // Sapphire optical focusing tip (z = 0.0 .. +0.11)
-    const sapphireGeo = new THREE.CylinderGeometry(0.044, 0.024, 0.115, 28);
-    sapphireGeo.rotateX(Math.PI / 2);
-    const sapphireMesh = new THREE.Mesh(sapphireGeo, sapphireTipMat);
-    sapphireMesh.position.z = 0.055;
-    handpieceGroup.add(sapphireMesh);
-
-    // Brushed champagne gold collar rings on handpiece
-    const collarA = new THREE.Mesh(
-      new THREE.TorusGeometry(0.072, 0.011, 14, 36),
-      champagneGoldMat
-    );
-    collarA.position.z = 0.19;
-    handpieceGroup.add(collarA);
-
-    const collarB = new THREE.Mesh(
-      new THREE.TorusGeometry(0.092, 0.009, 14, 36),
-      champagneGoldMat
-    );
-    collarB.position.z = 0.54;
-    handpieceGroup.add(collarB);
-
-    // Glowing Wavelength Calibration Ring
-    const ledRing = new THREE.Mesh(
-      new THREE.TorusGeometry(0.086, 0.012, 16, 40),
-      handpieceLedMat
-    );
-    ledRing.position.z = 0.34;
-    handpieceGroup.add(ledRing);
-
-    // Titanium aperture bezel & optical distance guide prongs
-    const tipBezel = new THREE.Mesh(
-      new THREE.TorusGeometry(0.036, 0.005, 10, 28),
-      titaniumMat
-    );
-    tipBezel.position.z = 0.01;
-    handpieceGroup.add(tipBezel);
-
-    // Side-mounted Cryogen DCD Micro-Nozzle
-    const cryoNozzle = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.009, 0.012, 0.34, 14),
-      titaniumMat
-    );
-    cryoNozzle.rotation.x = Math.PI / 2 - 0.16;
-    cryoNozzle.position.set(0.052, -0.068, 0.16);
-    handpieceGroup.add(cryoNozzle);
-
-    const cryoEmitterTip = new THREE.Mesh(
-      new THREE.SphereGeometry(0.013, 12, 12),
+    // 3A. Basal Melanosome Granules (120 smooth beads recessed strictly INSIDE dermal volume)
+    const MELANOSOME_COUNT = 120;
+    const melanoGeo = registry.track(new THREE.SphereGeometry(0.018, 7, 5));
+    const melanoMat = registry.track(
       new THREE.MeshStandardMaterial({
-        color: 0xbae6fd,
-        emissive: 0x38bdf8,
-        emissiveIntensity: 0.7,
-        roughness: 0.2,
-      })
+        color: new THREE.Color('#6F4226'),
+        normalMap: dermalReliefPbr.normalMap,
+        roughnessMap: dermalReliefPbr.roughnessMap,
+        roughness: 0.42,
+        metalness: 0.08,
+      }),
     );
-    cryoEmitterTip.position.set(0.052, -0.04, 0.01);
-    handpieceGroup.add(cryoEmitterTip);
-
-    // Laser Beam Group extending from z = 0 to -HANDPIECE_STANDOFF in local handpiece space
-    const beamGroup = new THREE.Group();
-    handpieceGroup.add(beamGroup);
-
-    const guideBeamMat = new THREE.MeshBasicMaterial({
-      color: 0xe11d48,
-      transparent: true,
-      opacity: 0.24,
-      depthWrite: false,
-    });
-    const guideBeamGeo = new THREE.CylinderGeometry(0.006, 0.022, HANDPIECE_STANDOFF, 16, 1, true);
-    guideBeamGeo.rotateX(Math.PI / 2);
-    const guideBeam = new THREE.Mesh(guideBeamGeo, guideBeamMat);
-    guideBeam.position.z = -HANDPIECE_STANDOFF / 2;
-    beamGroup.add(guideBeam);
-
-    // Core high-intensity fractional laser pulse beams (9 micro-rays in a tight 3x3 optical bundle)
-    const pulseRayMat = new THREE.MeshBasicMaterial({
-      color: 0xfb7185,
-      transparent: true,
-      opacity: 0,
-      depthWrite: false,
-    });
-    const pulseCoreMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      transparent: true,
-      opacity: 0,
-      depthWrite: false,
-    });
-    const pulseRayGeo = new THREE.CylinderGeometry(0.0032, 0.0046, HANDPIECE_STANDOFF, 8);
-    pulseRayGeo.rotateX(Math.PI / 2);
-    for (let r = -1; r <= 1; r += 1) {
-      for (let c = -1; c <= 1; c += 1) {
-        const ray = new THREE.Mesh(pulseRayGeo, r === 0 && c === 0 ? pulseCoreMat : pulseRayMat);
-        ray.position.set(c * 0.014, r * 0.014, -HANDPIECE_STANDOFF / 2);
-        beamGroup.add(ray);
+    const melanoInst = new THREE.InstancedMesh(melanoGeo, melanoMat, MELANOSOME_COUNT);
+    const melanoData: Array<{ x: number; y: number; z: number; s: number }> = [];
+    for (let i = 0; i < MELANOSOME_COUNT; i += 1) {
+      let rx: number;
+      let rz: number;
+      if (i < 44) {
+        rx = -BLOCK_W * 0.43 + (i / 43) * BLOCK_W * 0.86;
+        rz = BLOCK_D * 0.42 - seededRand(i * 7.3) * 0.14;
+      } else if (i < 72) {
+        rx = BLOCK_W * 0.43 - seededRand(i * 6.1) * 0.14;
+        rz = -BLOCK_D * 0.38 + ((i - 44) / 27) * BLOCK_D * 0.78;
+      } else {
+        rx = (seededRand(i * 3.1 + 1) - 0.5) * (BLOCK_W * 0.84);
+        rz = (seededRand(i * 5.7 + 2) - 0.5) * (BLOCK_D * 0.8);
       }
+      const reteWave = 0.025 * Math.sin(rx * 7.5 + rz * 5.2) * Math.cos(rz * 6.8 - rx * 4.3);
+      const ry = depthMmToBlockLocalY(0.42 + reteWave * 1.3 + (seededRand(i * 11.1) - 0.5) * 0.06);
+      const sc = 0.82 + seededRand(i * 13.7) * 0.46;
+      melanoData.push({ x: rx, y: ry, z: rz, s: sc });
     }
+    dermalGroup.add(melanoInst);
 
-    // Dynamic Cryogen Mist Particle System (72 deterministic icy-pearl sprites)
-    const mistSeeds = generateCryogenMistParticles(72);
-    const mistPositions = new Float32Array(mistSeeds.length * 3);
-    const mistGeo = new THREE.BufferGeometry();
-    mistGeo.setAttribute('position', new THREE.BufferAttribute(mistPositions, 3));
-    const mistSpriteTex = createRadialSpriteTexture(
-      'rgba(240, 250, 255, 0.95)',
-      'rgba(186, 230, 253, 0.55)',
-      'rgba(186, 230, 253, 0.0)'
+    // 3B. Papillary Dermis Microvascular Capillary Loops (38 slender arched loops recessed inside)
+    const CAPILLARY_COUNT = 38;
+    const capGeo = registry.track(buildCapillaryLoopGeometry());
+    const capMat = registry.track(
+      new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#D12C40'),
+        emissive: new THREE.Color('#8A1C2E'),
+        emissiveIntensity: 0.36,
+        roughness: 0.32,
+        metalness: 0.08,
+      }),
     );
-    const mistMat = new THREE.PointsMaterial({
-      map: mistSpriteTex,
-      size: 0.095,
-      color: 0xe0f7ff,
-      transparent: true,
-      opacity: 0,
-      depthWrite: false,
-      sizeAttenuation: true,
-    });
-    const cryoMistPoints = new THREE.Points(mistGeo, mistMat);
-    handpieceGroup.add(cryoMistPoints);
-
-    // Articulated Fiber-Optic Umbilical Cable curving from rear of handpiece to upper surgical boom
-    const umbilicalCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(0, 0, 0),
-      new THREE.Vector3(0.4, 0.6, 0.2),
-      new THREE.Vector3(0.8, 1.5, -0.2),
-      new THREE.Vector3(1.15, 2.35, -0.75),
-    ]);
-    const umbilicalMat = new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color('#EAE1D5'),
-      roughness: 0.34,
-      metalness: 0.12,
-      clearcoat: 0.4,
-    });
-    let umbilicalMesh = new THREE.Mesh(
-      new THREE.TubeGeometry(umbilicalCurve, 24, 0.024, 10, false),
-      umbilicalMat
-    );
-    scene.add(umbilicalMesh);
-
-    // =========================================================================
-    // 3. 3D MULTI-LAYER TRANSLUCENT EPIDERMIS / DERMIS / COLLAGEN CUTAWAY SLAB
-    // =========================================================================
-    const slabGroup = new THREE.Group();
-    slabGroup.position.copy(SLAB_OFFSET);
-    slabGroup.rotation.y = SLAB_ROT_Y;
-    scene.add(slabGroup);
-
-    // Epidermis Layer (0.00 - 0.18 mm -> y in [+0.50 .. +0.65], height 0.15)
-    const epidermisMat = new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color(calibrationRef.current.epidermalMelaninHex),
-      roughness: 0.24,
-      metalness: 0.02,
-      clearcoat: 0.55,
-      clearcoatRoughness: 0.18,
-      transparent: true,
-      opacity: 0.84,
-    });
-    const epidermisMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(SLAB_W, 0.15, SLAB_D),
-      epidermisMat
-    );
-    epidermisMesh.position.y = 0.575;
-    slabGroup.add(epidermisMesh);
-
-    // Cryogen Frost Film atop Epidermis
-    const cryoSurfaceMat = new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color('#DFF6FF'),
-      emissive: new THREE.Color('#7DD3FC'),
-      emissiveIntensity: 0.22,
-      roughness: 0.12,
-      transparent: true,
-      opacity: 0.28,
-      depthWrite: false,
-    });
-    const cryoSurfaceMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(SLAB_W + 0.008, 0.018, SLAB_D + 0.008),
-      cryoSurfaceMat
-    );
-    cryoSurfaceMesh.position.y = 0.656;
-    slabGroup.add(cryoSurfaceMesh);
-
-    // Papillary Dermis Layer (0.18 - 0.85 mm -> y in [+0.10 .. +0.50], height 0.40)
-    const papillaryMat = new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color('#E8B2B5'),
-      roughness: 0.18,
-      metalness: 0.02,
-      clearcoat: 0.72,
-      transparent: true,
-      opacity: 0.36,
-      depthWrite: false,
-    });
-    const papillaryMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(SLAB_W, 0.4, SLAB_D),
-      papillaryMat
-    );
-    papillaryMesh.position.y = 0.3;
-    slabGroup.add(papillaryMesh);
-
-    // Basal melanin & papillary micro-pigment granules inside Papillary Dermis
-    const melaninGranuleMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#8F5C3F'),
-      roughness: 0.35,
-      transparent: true,
-      opacity: 0.45,
-    });
-    const granuleGeo = new THREE.SphereGeometry(0.018, 10, 10);
-    for (let i = 0; i < 16; i += 1) {
-      const gx = ((i % 4) - 1.5) * 0.24 + (i % 2 === 0 ? 0.03 : -0.03);
-      const gz = (Math.floor(i / 4) - 1.5) * 0.14;
-      const gy = 0.45 - ((i * 7) % 5) * 0.032;
-      const m = new THREE.Mesh(granuleGeo, melaninGranuleMat);
-      m.position.set(gx, gy, gz);
-      slabGroup.add(m);
-    }
-
-    // Reticular Collagen Matrix Layer (0.85 - 2.60 mm -> y in [-0.65 .. +0.10], height 0.75)
-    const reticularMat = new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color('#E6D5BE'),
-      roughness: 0.22,
-      metalness: 0.02,
-      clearcoat: 0.65,
-      transparent: true,
-      opacity: 0.26,
-      depthWrite: false,
-    });
-    const reticularMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(SLAB_W, 0.75, SLAB_D),
-      reticularMat
-    );
-    reticularMesh.position.y = -0.275;
-    slabGroup.add(reticularMesh);
-
-    // Woven 3D Collagen Fiber Strands inside Reticular Matrix
-    const collagenFiberMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#D4B483'),
-      emissive: new THREE.Color('#B5894B'),
-      emissiveIntensity: 0.28,
-      roughness: 0.32,
-      metalness: 0.25,
-      transparent: true,
-      opacity: 0.72,
-    });
-    for (let f = 0; f < 14; f += 1) {
-      const fy = -0.56 + (f / 13) * 0.58;
-      const fz = -0.25 + ((f * 5) % 7) * 0.082;
-      const amp = 0.028 + (f % 3) * 0.012;
-      const phase = f * 0.85;
-      const strandPts: THREE.Vector3[] = [];
-      for (let s = 0; s <= 12; s += 1) {
-        const sx = -SLAB_W * 0.46 + (s / 12) * SLAB_W * 0.92;
-        strandPts.push(
-          new THREE.Vector3(
-            sx,
-            fy + Math.sin(s * 0.85 + phase) * amp,
-            fz + Math.cos(s * 0.65 + phase) * 0.032
-          )
-        );
+    const capInst = new THREE.InstancedMesh(capGeo, capMat, CAPILLARY_COUNT);
+    const capData: Array<{ x: number; y: number; z: number; rotY: number; scale: number }> = [];
+    for (let i = 0; i < CAPILLARY_COUNT; i += 1) {
+      let x: number;
+      let z: number;
+      let rotY: number;
+      if (i < 13) {
+        x = -BLOCK_W * 0.4 + (i / 12) * BLOCK_W * 0.8;
+        z = BLOCK_D * 0.4 - seededRand(i * 5.1) * 0.08;
+        rotY = (seededRand(i * 29.3) - 0.5) * 0.38;
+      } else if (i < 21) {
+        x = BLOCK_W * 0.4 - seededRand(i * 4.7) * 0.08;
+        z = -BLOCK_D * 0.34 + ((i - 13) / 7) * BLOCK_D * 0.7;
+        rotY = Math.PI * 0.5 + (seededRand(i * 29.3) - 0.5) * 0.38;
+      } else {
+        x = (seededRand(i * 17.3 + 4) - 0.5) * (BLOCK_W * 0.78);
+        z = (seededRand(i * 19.7 + 9) - 0.5) * (BLOCK_D * 0.74);
+        rotY = seededRand(i * 29.3) * Math.PI;
       }
-      const strandCurve = new THREE.CatmullRomCurve3(strandPts);
-      slabGroup.add(
-        new THREE.Mesh(new THREE.TubeGeometry(strandCurve, 22, 0.0075, 6, false), collagenFiberMat)
-      );
+      const y = depthMmToBlockLocalY(0.86 + (seededRand(i * 23.1) - 0.5) * 0.18);
+      const scale = 0.84 + seededRand(i * 31.1) * 0.3;
+      capData.push({ x, y, z, rotY, scale });
     }
+    dermalGroup.add(capInst);
 
-    // Swiss Champagne-Gold Precision Caliper Frame around the 3D Cutaway Slab
-    const slabEdges = new THREE.LineSegments(
-      new THREE.EdgesGeometry(new THREE.BoxGeometry(SLAB_W + 0.008, SLAB_H + 0.008, SLAB_D + 0.008)),
-      new THREE.LineBasicMaterial({ color: 0xb6935a, transparent: true, opacity: 0.68 })
+    // 3C. Reticular Dermis Woven Helical Type-I/III Collagen Matrix (64 recessed crisscross bundles)
+    const COLLAGEN_COUNT = 64;
+    const collagenGeo = registry.track(buildHelicalCollagenGeometry());
+    const collagenMat = registry.track(
+      new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#F3E4C8'),
+        emissive: new THREE.Color('#967342'),
+        emissiveIntensity: 0.2,
+        normalMap: dermalReliefPbr.normalMap,
+        roughness: 0.3,
+        metalness: 0.12,
+      }),
     );
-    slabGroup.add(slabEdges);
+    const collagenInst = new THREE.InstancedMesh(collagenGeo, collagenMat, COLLAGEN_COUNT);
+    const collagenData: Array<{
+      x: number;
+      y: number;
+      z: number;
+      rotY: number;
+      rotZ: number;
+      lenScale: number;
+    }> = [];
+    const HALF_FIBER = 0.58;
+    for (let i = 0; i < COLLAGEN_COUNT; i += 1) {
+      const layerRow = Math.floor(i / 8);
+      const idxInRow = i % 8;
+      const depthMm = 1.28 + layerRow * 0.235 + (seededRand(i * 37.1) - 0.5) * 0.08;
+      const y = depthMmToBlockLocalY(depthMm);
 
-    // Stratum Boundary Hairline Dividers (0.18mm and 0.85mm)
-    const addBoundaryOutline = (yPos: number) => {
-      const pts = [
-        new THREE.Vector3(-SLAB_W / 2, yPos, SLAB_D / 2 + 0.005),
-        new THREE.Vector3(SLAB_W / 2, yPos, SLAB_D / 2 + 0.005),
-        new THREE.Vector3(SLAB_W / 2, yPos, -SLAB_D / 2 - 0.005),
-        new THREE.Vector3(-SLAB_W / 2, yPos, -SLAB_D / 2 - 0.005),
-        new THREE.Vector3(-SLAB_W / 2, yPos, SLAB_D / 2 + 0.005),
-      ];
-      slabGroup.add(
-        new THREE.Line(
-          new THREE.BufferGeometry().setFromPoints(pts),
-          new THREE.LineBasicMaterial({ color: 0x9a7842, transparent: true, opacity: 0.55 })
-        )
-      );
+      // Rich organic 3D crisscross weave alternating warp/weft angles (-50deg .. +50deg)
+      const baseAngle =
+        idxInRow % 2 === 0
+          ? 0.22 + seededRand(i * 41.3) * 0.64
+          : -(0.22 + seededRand(i * 41.3) * 0.64);
+      const rotY = baseAngle * (layerRow % 2 === 0 ? 1 : -1);
+      const rotZ = (seededRand(i * 43.7) - 0.5) * 0.24;
+      const lenScale = 0.72 + seededRand(i * 47.9) * 0.32;
+
+      // Mathematically clamp center so ZERO fiber tips ever protrude through cutaway walls!
+      const halfSpan = HALF_FIBER * lenScale;
+      const maxX = Math.max(0.05, BLOCK_W * 0.44 - halfSpan * Math.abs(Math.cos(rotY)));
+      const maxZ = Math.max(0.05, BLOCK_D * 0.42 - halfSpan * Math.abs(Math.sin(rotY)));
+      const x = (seededRand(i * 53.3 + 2) * 2 - 1) * maxX;
+      const z =
+        idxInRow < 2
+          ? maxZ * (0.65 + seededRand(i * 59.1) * 0.35)
+          : (seededRand(i * 67.7 + 5) * 2 - 1) * maxZ;
+
+      collagenData.push({ x, y, z, rotY, rotZ, lenScale });
+    }
+    dermalGroup.add(collagenInst);
+
+    // 3D. Subcutis Adipose Lobule Cushion (42 smooth spherical lobules nestled strictly inside)
+    const SUBCUTIS_COUNT = 42;
+    const adiposeGeo = registry.track(new THREE.SphereGeometry(0.086, 10, 7));
+    const adiposeMat = registry.track(
+      new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#E6C16C'),
+        emissive: new THREE.Color('#6E5118'),
+        emissiveIntensity: 0.14,
+        roughness: 0.4,
+        metalness: 0.04,
+      }),
+    );
+    const adiposeInst = new THREE.InstancedMesh(adiposeGeo, adiposeMat, SUBCUTIS_COUNT);
+    const adiposeData: Array<{ x: number; y: number; z: number; sc: number }> = [];
+    for (let i = 0; i < SUBCUTIS_COUNT; i += 1) {
+      let x: number;
+      let z: number;
+      if (i < 12) {
+        x = -BLOCK_W * 0.4 + (i / 11) * BLOCK_W * 0.8;
+        z = BLOCK_D * 0.37 - seededRand(i * 19.3) * 0.08;
+      } else if (i < 20) {
+        x = BLOCK_W * 0.4 - seededRand(i * 17.7) * 0.08;
+        z = -BLOCK_D * 0.34 + ((i - 12) / 7) * BLOCK_D * 0.68;
+      } else {
+        const subIdx = i - 20;
+        const row = Math.floor(subIdx / 6);
+        const col = subIdx % 6;
+        x = -BLOCK_W * 0.37 + (col / 5) * (BLOCK_W * 0.74);
+        z = -BLOCK_D * 0.32 + (row / 3.5) * (BLOCK_D * 0.64);
+      }
+      const y = depthMmToBlockLocalY(3.48 + seededRand(i * 57.7) * 0.44);
+      const sc = 0.82 + seededRand(i * 61.9) * 0.28;
+      adiposeData.push({ x, y, z, sc });
+    }
+    dermalGroup.add(adiposeInst);
+
+    // Unified dirty-checked biological instance clipper (zero floating structures above OCT cut!)
+    const updateAllStrataInstancing = (
+      week: number,
+      cutYLocal: number,
+      cutEnabled: boolean,
+    ) => {
+      const zAxis = scratch.vec3B.set(0, 0, 1);
+      const yAxis = scratch.vec3D.set(0, 1, 0);
+
+      for (let i = 0; i < MELANOSOME_COUNT; i += 1) {
+        const m = melanoData[i];
+        const clipped = cutEnabled && m.y > cutYLocal - 0.02;
+        const sc = clipped ? 0.0001 : m.s;
+        scratch.vec3A.set(m.x, m.y, m.z);
+        scratch.quatA.identity();
+        scratch.vec3C.set(sc, sc * 0.86, sc);
+        scratch.mat4A.compose(scratch.vec3A, scratch.quatA, scratch.vec3C);
+        melanoInst.setMatrixAt(i, scratch.mat4A);
+      }
+      melanoInst.instanceMatrix.needsUpdate = true;
+
+      for (let i = 0; i < CAPILLARY_COUNT; i += 1) {
+        const c = capData[i];
+        const clipped = cutEnabled && c.y + 0.12 * c.scale > cutYLocal;
+        const sc = clipped ? 0.0001 : c.scale;
+        scratch.vec3A.set(c.x, c.y, c.z);
+        scratch.quatA.setFromAxisAngle(yAxis, c.rotY);
+        scratch.vec3C.set(sc, sc, sc);
+        scratch.mat4A.compose(scratch.vec3A, scratch.quatA, scratch.vec3C);
+        capInst.setMatrixAt(i, scratch.mat4A);
+      }
+      capInst.instanceMatrix.needsUpdate = true;
+
+      const weekRatio = Math.max(0, Math.min(1, week / 12));
+      const radialThickness = 0.76 + weekRatio * 0.56;
+      for (let i = 0; i < COLLAGEN_COUNT; i += 1) {
+        const c = collagenData[i];
+        const clipped = cutEnabled && c.y > cutYLocal - 0.02;
+        const sc = clipped ? 0.0001 : radialThickness;
+        const yTight = c.y + (weekRatio - 0.5) * 0.022;
+        scratch.vec3A.set(c.x, yTight, c.z);
+        scratch.quatA.setFromAxisAngle(yAxis, c.rotY);
+        scratch.mat4B.makeRotationAxis(zAxis, c.rotZ);
+        scratch.vec3C.set(clipped ? 0.0001 : c.lenScale, sc, sc);
+        scratch.mat4A.compose(scratch.vec3A, scratch.quatA, scratch.vec3C);
+        scratch.mat4A.multiply(scratch.mat4B);
+        collagenInst.setMatrixAt(i, scratch.mat4A);
+      }
+      collagenInst.instanceMatrix.needsUpdate = true;
+
+      for (let i = 0; i < SUBCUTIS_COUNT; i += 1) {
+        const a = adiposeData[i];
+        const clipped = cutEnabled && a.y > cutYLocal - 0.05;
+        const sc = clipped ? 0.0001 : a.sc;
+        scratch.vec3A.set(a.x, a.y, a.z);
+        scratch.quatA.identity();
+        scratch.vec3C.set(sc * 1.12, sc * 0.84, sc);
+        scratch.mat4A.compose(scratch.vec3A, scratch.quatA, scratch.vec3C);
+        adiposeInst.setMatrixAt(i, scratch.mat4A);
+      }
+      adiposeInst.instanceMatrix.needsUpdate = true;
+
+      // Trim the 4 vertical biopsy corner rails cleanly flush with active OCT slice plane
+      const railTop = cutEnabled ? Math.min(BLOCK_H * 0.5 + 0.01, cutYLocal) : BLOCK_H * 0.5 + 0.01;
+      const railBot = -BLOCK_H * 0.5 - 0.01;
+      const railScaleY = Math.max(0.05, (railTop - railBot) / (BLOCK_H + 0.02));
+      const railMidY = (railTop + railBot) * 0.5;
+      for (let i = 0; i < 4; i += 1) {
+        scratch.vec3A.set(railCorners[i][0], railMidY, railCorners[i][2]);
+        scratch.quatA.identity();
+        scratch.vec3C.set(1, railScaleY, 1);
+        scratch.mat4A.compose(scratch.vec3A, scratch.quatA, scratch.vec3C);
+        cornerRailInst.setMatrixAt(i, scratch.mat4A);
+      }
+      cornerRailInst.instanceMatrix.needsUpdate = true;
     };
-    addBoundaryOutline(0.5); // 0.18mm boundary
-    addBoundaryOutline(0.1); // 0.85mm boundary
+    updateAllStrataInstancing(stateRef.current.roadmapWeek, 2.0, false);
 
-    // Pedestal base under the 3D Skin Cutaway Slab
-    const slabBase = new THREE.Mesh(
-      new THREE.BoxGeometry(SLAB_W + 0.1, 0.055, SLAB_D + 0.1),
-      champagneGoldMat
+    // 3E. Invisible 3D Raycast Hit-Boxes for Direct Histological Stratum Picking (4 strata)
+    const raycastTargets: THREE.Mesh[] = [];
+    const hitBoxMat = registry.track(
+      new THREE.MeshBasicMaterial({
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        colorWrite: false,
+      }),
     );
-    slabBase.position.y = -SLAB_H / 2 - 0.032;
-    slabGroup.add(slabBase);
-
-    // Live Penetration Depth Indicator Plane inside Slab
-    const depthPlaneMat = new THREE.MeshBasicMaterial({
-      color: 0xe11d48,
-      transparent: true,
-      opacity: 0.24,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const depthPlaneMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(SLAB_W * 0.98, SLAB_D * 0.96),
-      depthPlaneMat
-    );
-    depthPlaneMesh.rotation.x = -Math.PI / 2;
-    slabGroup.add(depthPlaneMesh);
-
-    const depthRimMat = new THREE.LineBasicMaterial({
-      color: 0xe11d48,
-      transparent: true,
-      opacity: 0.9,
-    });
-    const depthRimGeo = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(-SLAB_W / 2 - 0.015, 0, SLAB_D / 2 + 0.015),
-      new THREE.Vector3(SLAB_W / 2 + 0.015, 0, SLAB_D / 2 + 0.015),
-      new THREE.Vector3(SLAB_W / 2 + 0.015, 0, -SLAB_D / 2 - 0.015),
-      new THREE.Vector3(-SLAB_W / 2 - 0.015, 0, -SLAB_D / 2 - 0.015),
-      new THREE.Vector3(-SLAB_W / 2 - 0.015, 0, SLAB_D / 2 + 0.015),
-    ]);
-    const depthRimLine = new THREE.Line(depthRimGeo, depthRimMat);
-    slabGroup.add(depthRimLine);
-
-    // 5x5 Fractional Thermal Micro-Columns inside the 3D Cutaway Slab (25 columns)
-    interface SlabColumnEntry {
-      shaft: THREE.Mesh;
-      shaftMat: THREE.MeshBasicMaterial;
-      tip: THREE.Mesh;
-      tipMat: THREE.MeshBasicMaterial;
-      u: number;
-      v: number;
+    const stratumBands: Array<{
+      id: HistologicalStratumId;
+      minMm: number;
+      maxMm: number;
+    }> = [
+      { id: 'epidermis', minMm: 0.0, maxMm: 0.45 },
+      { id: 'papillary-dermis', minMm: 0.45, maxMm: 1.2 },
+      { id: 'reticular-collagen', minMm: 1.2, maxMm: 3.25 },
+      { id: 'subcutis', minMm: 3.25, maxMm: 4.2 },
+    ];
+    for (const band of stratumBands) {
+      const yTop = depthMmToBlockLocalY(band.minMm);
+      const yBot = depthMmToBlockLocalY(band.maxMm);
+      const h = Math.max(0.14, yTop - yBot);
+      const geo = registry.track(new THREE.BoxGeometry(BLOCK_W + 0.14, h, BLOCK_D + 0.14));
+      const box = new THREE.Mesh(geo, hitBoxMat);
+      box.position.y = (yTop + yBot) * 0.5;
+      box.userData.stratumId = band.id;
+      dermalGroup.add(box);
+      raycastTargets.push(box);
     }
 
-    const slabColumns: SlabColumnEntry[] = [];
-    const colShaftGeo = new THREE.CylinderGeometry(0.012, 0.008, 1.0, 10);
-    const colTipGeo = new THREE.SphereGeometry(0.022, 12, 12);
+    // -----------------------------------------------------------------------
+    // 4. Mechanically Anchored Swiss Picosecond Laser Gantry + Handpiece + Beams
+    // -----------------------------------------------------------------------
+    const handpieceAssembly = new THREE.Group();
+    scene.add(handpieceAssembly);
 
-    for (let row = 0; row < 5; row += 1) {
-      for (let col = 0; col < 5; col += 1) {
-        const u = (col - 2) / 2;
-        const v = (row - 2) / 2;
-        const x = u * (SLAB_W * 0.36);
-        const z = v * (SLAB_D * 0.34);
+    // Bolted console stanchion pedestal + shoulder + upper boom + elbow counterweight
+    const GANTRY_SHOULDER_X = 2.48;
+    const GANTRY_SHOULDER_Y = 2.26;
+    const GANTRY_SHOULDER_Z = -0.58;
+    const GANTRY_ELBOW_X = 1.76;
+    const GANTRY_ELBOW_Y = 2.46;
+    const GANTRY_ELBOW_Z = -0.02;
 
-        const shaftMat = new THREE.MeshBasicMaterial({
-          color: 0xe11d48,
-          transparent: true,
-          opacity: 0.45,
-          depthWrite: false,
-        });
-        const shaft = new THREE.Mesh(colShaftGeo, shaftMat);
-        shaft.position.set(x, 0.35, z);
-        slabGroup.add(shaft);
+    const gantryBaseGeo = registry.track(new THREE.CylinderGeometry(0.24, 0.28, 0.1, 24));
+    const gantryBaseMesh = new THREE.Mesh(gantryBaseGeo, obsidianMat);
+    gantryBaseMesh.position.set(GANTRY_SHOULDER_X, -0.81, GANTRY_SHOULDER_Z);
+    gantryBaseMesh.castShadow = true;
+    gantryBaseMesh.receiveShadow = true;
+    suiteGroup.add(gantryBaseMesh);
 
-        const tipMat = new THREE.MeshBasicMaterial({
-          color: 0xfb7185,
-          transparent: true,
-          opacity: 0.82,
-          depthWrite: false,
-        });
-        const tip = new THREE.Mesh(colTipGeo, tipMat);
-        tip.position.set(x, 0.1, z);
-        slabGroup.add(tip);
+    const gantryCollarGeo = registry.track(new THREE.CylinderGeometry(0.105, 0.112, 0.14, 20));
+    const gantryBaseCollar = new THREE.Mesh(gantryCollarGeo, champagneMat);
+    gantryBaseCollar.position.set(GANTRY_SHOULDER_X, -0.71, GANTRY_SHOULDER_Z);
+    suiteGroup.add(gantryBaseCollar);
 
-        slabColumns.push({ shaft, shaftMat, tip, tipMat, u, v });
+    const stanchionH = GANTRY_SHOULDER_Y - -0.84;
+    const stanchionGeo = registry.track(new THREE.CylinderGeometry(0.068, 0.084, stanchionH, 18));
+    const stanchionMesh = new THREE.Mesh(stanchionGeo, titaniumMat);
+    stanchionMesh.position.set(
+      GANTRY_SHOULDER_X,
+      -0.84 + stanchionH * 0.5,
+      GANTRY_SHOULDER_Z,
+    );
+    stanchionMesh.castShadow = true;
+    suiteGroup.add(stanchionMesh);
+
+    const shoulderJointGeo = registry.track(new THREE.SphereGeometry(0.115, 16, 12));
+    const shoulderJoint = new THREE.Mesh(shoulderJointGeo, obsidianMat);
+    shoulderJoint.position.set(GANTRY_SHOULDER_X, GANTRY_SHOULDER_Y, GANTRY_SHOULDER_Z);
+    shoulderJoint.castShadow = true;
+    suiteGroup.add(shoulderJoint);
+
+    const upperBoomVec = new THREE.Vector3(
+      GANTRY_ELBOW_X - GANTRY_SHOULDER_X,
+      GANTRY_ELBOW_Y - GANTRY_SHOULDER_Y,
+      GANTRY_ELBOW_Z - GANTRY_SHOULDER_Z,
+    );
+    const upperBoomLen = upperBoomVec.length();
+    const upperBoomGeo = registry.track(
+      new THREE.CylinderGeometry(0.048, 0.056, upperBoomLen, 14),
+    );
+    const upperBoomMesh = new THREE.Mesh(upperBoomGeo, titaniumMat);
+    upperBoomMesh.position.set(
+      (GANTRY_SHOULDER_X + GANTRY_ELBOW_X) * 0.5,
+      (GANTRY_SHOULDER_Y + GANTRY_ELBOW_Y) * 0.5,
+      (GANTRY_SHOULDER_Z + GANTRY_ELBOW_Z) * 0.5,
+    );
+    upperBoomMesh.quaternion.setFromUnitVectors(
+      new THREE.Vector3(0, 1, 0),
+      upperBoomVec.clone().normalize(),
+    );
+    upperBoomMesh.castShadow = true;
+    suiteGroup.add(upperBoomMesh);
+
+    const elbowJointGeo = registry.track(new THREE.SphereGeometry(0.096, 16, 12));
+    const elbowJoint = new THREE.Mesh(elbowJointGeo, champagneMat);
+    elbowJoint.position.set(GANTRY_ELBOW_X, GANTRY_ELBOW_Y, GANTRY_ELBOW_Z);
+    elbowJoint.castShadow = true;
+    suiteGroup.add(elbowJoint);
+
+    // Dynamic articulated forearm strut + wrist gimbal knuckle (zero-alloc updated in rAF!)
+    const forearmGeo = registry.track(new THREE.CylinderGeometry(0.036, 0.042, 1.0, 14));
+    const forearmStrut = new THREE.Mesh(forearmGeo, champagneMat);
+    forearmStrut.castShadow = true;
+    handpieceAssembly.add(forearmStrut);
+
+    const wristGimbalGeo = registry.track(new THREE.SphereGeometry(0.072, 14, 10));
+    const wristGimbal = new THREE.Mesh(wristGimbalGeo, titaniumMat);
+    wristGimbal.castShadow = true;
+    handpieceAssembly.add(wristGimbal);
+
+    const handpiecePivot = new THREE.Group();
+    handpieceAssembly.add(handpiecePivot);
+
+    const hpGeo = registry.track(buildLaserHandpieceLatheGeometry());
+    const hpMesh = new THREE.Mesh(hpGeo, champagneMat);
+    hpMesh.castShadow = true;
+    handpiecePivot.add(hpMesh);
+
+    const gripCollarGeo = registry.track(new THREE.CylinderGeometry(0.138, 0.135, 0.34, 24));
+    const gripCollar = new THREE.Mesh(gripCollarGeo, obsidianMat);
+    gripCollar.position.y = 0.66;
+    handpiecePivot.add(gripCollar);
+
+    const wlRingGeo = registry.track(new THREE.TorusGeometry(0.13, 0.018, 10, 28));
+    const wlRingMat = registry.track(
+      new THREE.MeshStandardMaterial({
+        color: new THREE.Color(stateRef.current.calibration.wavelength.beamHex),
+        emissive: new THREE.Color(stateRef.current.calibration.wavelength.beamHex),
+        emissiveIntensity: 1.9,
+        roughness: 0.2,
+        metalness: 0.1,
+      }),
+    );
+    const wlRing = new THREE.Mesh(wlRingGeo, wlRingMat);
+    wlRing.rotation.x = Math.PI / 2;
+    wlRing.position.y = 1.06;
+    handpiecePivot.add(wlRing);
+
+    const sapLensGeo = registry.track(
+      new THREE.SphereGeometry(0.064, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.55),
+    );
+    const sapLens = new THREE.Mesh(sapLensGeo, sapphireLensMat);
+    sapLens.rotation.x = Math.PI;
+    sapLens.position.y = 0.035;
+    handpiecePivot.add(sapLens);
+
+    const nozzleGeo = registry.track(new THREE.CylinderGeometry(0.018, 0.026, 0.24, 12));
+    const nozzleMesh = new THREE.Mesh(nozzleGeo, champagneMat);
+    nozzleMesh.position.set(0.145, 0.14, 0.02);
+    nozzleMesh.rotation.z = 0.38;
+    handpiecePivot.add(nozzleMesh);
+
+    // Custom Shader #3: LaserBeamVolumetricGLSL primary collimated beam + 5x5 fractional array
+    const beamConeGeo = registry.track(new THREE.CylinderGeometry(0.032, 0.068, 1.0, 18, 1, true));
+    const beamShaderMat = registry.track(
+      createLaserBeamVolumetricMaterial(
+        stateRef.current.calibration.wavelength.beamHex,
+        '#FFF5F7',
+      ),
+    );
+    const primaryBeamMesh = new THREE.Mesh(beamConeGeo, beamShaderMat);
+    scene.add(primaryBeamMesh);
+
+    const FRAC_COUNT = 25;
+    const fracBeamGeo = registry.track(new THREE.CylinderGeometry(0.013, 0.009, 1.0, 8, 1, true));
+    const fracBeamMat = registry.track(
+      new THREE.MeshBasicMaterial({
+        color: new THREE.Color(stateRef.current.calibration.wavelength.beamHex),
+        transparent: true,
+        opacity: 0.78,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    const fracBeamInst = new THREE.InstancedMesh(fracBeamGeo, fracBeamMat, FRAC_COUNT);
+    dermalGroup.add(fracBeamInst);
+
+    const reticleGeo = registry.track(new THREE.RingGeometry(0.14, 0.19, 32));
+    reticleGeo.rotateX(-Math.PI / 2);
+    const reticleMat = registry.track(
+      new THREE.MeshBasicMaterial({
+        color: new THREE.Color(stateRef.current.calibration.wavelength.beamHex),
+        transparent: true,
+        opacity: 0.9,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    const reticleMesh = new THREE.Mesh(reticleGeo, reticleMat);
+    reticleMesh.position.set(0, BLOCK_TOP_Y + 0.024, 0);
+    scene.add(reticleMesh);
+
+    // Custom Shader #4: CryogenMistGLSL -18C DCD cryogenic spray cone
+    const cryoConeGeo = registry.track(new THREE.CylinderGeometry(0.022, 0.36, 0.92, 22, 1, true));
+    const cryoMistMat = registry.track(createCryogenMistMaterial());
+    const cryoMistMesh = new THREE.Mesh(cryoConeGeo, cryoMistMat);
+    scene.add(cryoMistMesh);
+
+    // -----------------------------------------------------------------------
+    // Camera Orbit, Pointer Picking & Hover-Only Callout Projection
+    // -----------------------------------------------------------------------
+    const calloutManager = new HoverCalloutManager();
+    const fpsTracker = createFpsTelemetryTracker(500);
+
+    const orbit = {
+      yaw: initialPreset.yaw,
+      pitch: initialPreset.pitch,
+      radius: initialPreset.radius,
+      targetYaw: initialPreset.yaw,
+      targetPitch: initialPreset.pitch,
+      targetRadius: initialPreset.radius,
+      targetX: initialPreset.target[0],
+      targetY: initialPreset.target[1],
+      targetZ: initialPreset.target[2],
+      curX: initialPreset.target[0],
+      curY: initialPreset.target[1],
+      curZ: initialPreset.target[2],
+      dragging: false,
+      dragMoved: false,
+      lastClientX: 0,
+      lastClientY: 0,
+    };
+
+    let lastCameraMode = stateRef.current.cameraMode;
+    let lastTheme: Theme | null = null;
+    let lastWeek = stateRef.current.roadmapWeek;
+    let lastCutSig = '';
+    let lastCalSig = '';
+    let cachedPulseGrid: FractionalMicroColumn[] = generateFractionalPulseGrid(
+      stateRef.current.calibration,
+    );
+    let lastPulseId = stateRef.current.pulseTriggerId;
+    let lastBlockedId = stateRef.current.blockedFlashId;
+    let pulseFlash = 0.42;
+    let recoilOffset = 0;
+    let calloutAccum = 0;
+
+    const canvas = renderer.domElement;
+    canvas.style.cursor = 'grab';
+    canvas.style.touchAction = 'none';
+
+    const raycastAtClient = (clientX: number, clientY: number): HistologicalStratumId | null => {
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      scratch.vec2A.set(
+        ((clientX - rect.left) / rect.width) * 2 - 1,
+        -((clientY - rect.top) / rect.height) * 2 + 1,
+      );
+      scratch.raycaster.setFromCamera(scratch.vec2A, camera);
+      const hits = scratch.raycaster.intersectObjects(raycastTargets, false);
+      if (hits.length > 0) {
+        return (hits[0].object.userData.stratumId as HistologicalStratumId) ?? null;
       }
-    }
-
-    // =========================================================================
-    // 4. INTERACTION: RAYCAST CLICK ON 3D BUST ZONES + SMOOTH DRAG-TO-ORBIT
-    // =========================================================================
-    const raycaster = new THREE.Raycaster();
-    const pointerNdc = new THREE.Vector2();
-    let isDragging = false;
-    let dragDistance = 0;
-    let prevPointerX = 0;
-    let prevPointerY = 0;
-    let userOrbitYaw = 0;
-    let userOrbitPitch = 0;
-    let lastCameraMode: CameraMode3D = cameraModeRef.current;
-
-    const currentCamPos = new THREE.Vector3(...startPreset.pos);
-    const currentCamTarget = new THREE.Vector3(...startPreset.target);
-    const desiredCamPos = new THREE.Vector3();
-    const desiredCamTarget = new THREE.Vector3();
-
-    const smoothHandpiecePos = new THREE.Vector3(0.45, 0.25, 1.1);
-    const smoothAimTarget = new THREE.Vector3(-0.3, 0.1, 0.6);
-    const smoothAimNormal = new THREE.Vector3(0.4, 0.1, 0.9).normalize();
+      return null;
+    };
 
     const handlePointerDown = (ev: PointerEvent) => {
-      isDragging = true;
-      dragDistance = 0;
-      prevPointerX = ev.clientX;
-      prevPointerY = ev.clientY;
+      orbit.dragging = true;
+      orbit.dragMoved = false;
+      orbit.lastClientX = ev.clientX;
+      orbit.lastClientY = ev.clientY;
+      canvas.style.cursor = 'grabbing';
+      canvas.setPointerCapture?.(ev.pointerId);
     };
 
     const handlePointerMove = (ev: PointerEvent) => {
-      const rect = renderer.domElement.getBoundingClientRect();
-      if (isDragging) {
-        const dx = ev.clientX - prevPointerX;
-        const dy = ev.clientY - prevPointerY;
-        dragDistance += Math.hypot(dx, dy);
-        prevPointerX = ev.clientX;
-        prevPointerY = ev.clientY;
-        userOrbitYaw = Math.max(-0.92, Math.min(0.92, userOrbitYaw - dx * 0.0065));
-        userOrbitPitch = Math.max(-0.34, Math.min(0.38, userOrbitPitch + dy * 0.0045));
-      } else if (rect.width > 0 && rect.height > 0) {
-        pointerNdc.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
-        pointerNdc.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
-        raycaster.setFromCamera(pointerNdc, camera);
-        const hits = raycaster.intersectObjects(hitMeshes, false);
-        renderer.domElement.style.cursor = hits.length > 0 ? 'pointer' : 'grab';
+      if (orbit.dragging) {
+        const dx = ev.clientX - orbit.lastClientX;
+        const dy = ev.clientY - orbit.lastClientY;
+        if (Math.hypot(dx, dy) > 3) {
+          orbit.dragMoved = true;
+        }
+        orbit.lastClientX = ev.clientX;
+        orbit.lastClientY = ev.clientY;
+        orbit.targetYaw -= dx * 0.0065;
+        orbit.targetPitch = Math.max(-0.08, Math.min(1.12, orbit.targetPitch + dy * 0.0055));
+      } else {
+        const hit = raycastAtClient(ev.clientX, ev.clientY);
+        canvas.style.cursor = hit ? 'pointer' : 'grab';
+        if (hit !== stateRef.current.hoveredStratum) {
+          setHoveredStratum(hit);
+        }
       }
     };
 
     const handlePointerUp = (ev: PointerEvent) => {
-      const wasClick = dragDistance < 6;
-      isDragging = false;
-      if (!wasClick) return;
-
-      const rect = renderer.domElement.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
-
-      pointerNdc.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
-      pointerNdc.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
-      raycaster.setFromCamera(pointerNdc, camera);
-
-      const zoneHits = raycaster.intersectObjects(hitMeshes, false);
-      if (zoneHits.length > 0) {
-        const clickedZoneId = zoneHits[0].object.userData.zoneId as FacialZoneId | undefined;
-        if (clickedZoneId) {
-          onSelectZoneRef.current(clickedZoneId);
-          return;
+      const wasDrag = orbit.dragMoved;
+      orbit.dragging = false;
+      canvas.style.cursor = 'grab';
+      canvas.releasePointerCapture?.(ev.pointerId);
+      if (!wasDrag) {
+        const hit = raycastAtClient(ev.clientX, ev.clientY);
+        if (hit) {
+          onSelectStratumRef.current(hit);
         }
       }
+    };
 
-      // Clicking anywhere on the alabaster bust surface selects the nearest anatomical zone
-      const bustHits = raycaster.intersectObject(bustMesh, false);
-      if (bustHits.length > 0) {
-        const hitWorld = bustHits[0].point;
-        const hitLocal = bustRoot.worldToLocal(hitWorld.clone());
-        let nearestId: FacialZoneId = FACIAL_TREATMENT_ZONES[2].id;
-        let minDist = Infinity;
-        for (const z of zoneVisuals) {
-          const d = z.localPos.distanceTo(hitLocal);
-          if (d < minDist) {
-            minDist = d;
-            nearestId = z.zoneId;
-          }
+    const handleWheel = (ev: WheelEvent) => {
+      ev.preventDefault();
+      orbit.targetRadius = Math.max(2.9, Math.min(9.2, orbit.targetRadius + ev.deltaY * 0.003));
+    };
+
+    canvas.addEventListener('pointerdown', handlePointerDown);
+    canvas.addEventListener('pointermove', handlePointerMove);
+    canvas.addEventListener('pointerup', handlePointerUp);
+    canvas.addEventListener('pointercancel', handlePointerUp);
+    canvas.addEventListener('wheel', handleWheel, { passive: false });
+
+    const handleToggleSim = () => setSimPaused((p) => !p);
+    const handleResetCam = () => {
+      const p = CAMERA_PRESETS[stateRef.current.cameraMode];
+      orbit.targetYaw = p.yaw;
+      orbit.targetPitch = p.pitch;
+      orbit.targetRadius = p.radius;
+      orbit.targetX = p.target[0];
+      orbit.targetY = p.target[1];
+      orbit.targetZ = p.target[2];
+    };
+    window.addEventListener(STUDIO_EVENTS.toggleSim, handleToggleSim);
+    window.addEventListener(STUDIO_EVENTS.resetCamera, handleResetCam);
+
+    const calloutAnchors: CalloutAnchor[] = [
+      {
+        id: 'epidermis',
+        worldPos: [0.58, depthMmToWorldY(0.22), BLOCK_D * 0.5],
+        title: 'Epidermis · DEJ',
+        subtitle: '0.00–0.32mm · Melanosomes',
+        badge: '532nm',
+        widthPx: 224,
+      },
+      {
+        id: 'papillary-dermis',
+        worldPos: [0.64, depthMmToWorldY(0.78), BLOCK_D * 0.5],
+        title: 'Papillary Dermis',
+        subtitle: '0.32–1.10mm · HbO2 Loops',
+        badge: '755nm',
+        widthPx: 224,
+      },
+      {
+        id: 'reticular-collagen',
+        worldPos: [0.68, depthMmToWorldY(2.05), BLOCK_D * 0.5],
+        title: 'Reticular Collagen',
+        subtitle: '1.10–3.20mm · Type I/III',
+        badge: '1064nm',
+        widthPx: 224,
+      },
+      {
+        id: 'subcutis',
+        worldPos: [0.56, depthMmToWorldY(3.65), BLOCK_D * 0.5],
+        title: 'Subcutis Adipose',
+        subtitle: '3.20–4.20mm · Cushion',
+        badge: 'OCT',
+        widthPx: 224,
+      },
+    ];
+
+    // -----------------------------------------------------------------------
+    // Zero-Allocation rAF Simulation Loop via StudioStageRuntime
+    // -----------------------------------------------------------------------
+    runtime.start((dt, elapsedSec) => {
+      const s = stateRef.current;
+      const motionScale = resolveMotionScale(reducedMotion, s.simPaused);
+      const effDt = dt * motionScale;
+
+      // Sync Dual Suite Lighting (Sunlit Zurich vs Darkroom OCT)
+      if (s.theme !== lastTheme) {
+        lastTheme = s.theme;
+        const dark = s.theme === 'dark';
+        if (dark) {
+          darkroomPmrem.applyToScene(scene, 1.04);
+          (scene.background as THREE.Color).set('#090D16');
+          keyLight.color.set('#CFE2FF');
+          keyLight.intensity = 1.62;
+          hemiLight.color.set('#223452');
+          hemiLight.groundColor.set('#0B0F17');
+          hemiLight.intensity = 0.76;
+          archCoveMat.uniforms.uDarkroomMode.value = 1.0;
+          vitrineBackMat.color.set('#131B29');
+          vitrineBackMat.emissive.set('#1B2738');
+          vitrineBackMat.emissiveIntensity = 0.28;
+          travertineMat.color.set('#2B3340');
+          consoleLimestoneMat.color.set('#222833');
+          subsurfaceMat.uniforms.uDarkroomMode.value = 1.0;
+          subsurfaceMat.uniforms.uAmbientColor.value.set('#3A4D6B');
+        } else {
+          daylightPmrem.applyToScene(scene, 1.08);
+          (scene.background as THREE.Color).set('#EFE8DC');
+          keyLight.color.set('#FFF3E0');
+          keyLight.intensity = 2.45;
+          hemiLight.color.set('#FFF8EE');
+          hemiLight.groundColor.set('#8E7D6A');
+          hemiLight.intensity = 1.18;
+          archCoveMat.uniforms.uDarkroomMode.value = 0.0;
+          vitrineBackMat.color.set('#F6EFE2');
+          vitrineBackMat.emissive.set('#FFE8C4');
+          vitrineBackMat.emissiveIntensity = 0.42;
+          travertineMat.color.set('#F3ECE0');
+          consoleLimestoneMat.color.set('#ECE3D4');
+          subsurfaceMat.uniforms.uDarkroomMode.value = 0.0;
+          subsurfaceMat.uniforms.uAmbientColor.value.set('#D8D2C8');
         }
-        onSelectZoneRef.current(nearestId);
-      }
-    };
-
-    renderer.domElement.addEventListener('pointerdown', handlePointerDown);
-    window.addEventListener('pointermove', handlePointerMove);
-    window.addEventListener('pointerup', handlePointerUp);
-
-    // ResizeObserver for crisp HiDPI sizing across desktop & 390px mobile
-    const handleResize = () => {
-      const w = Math.max(1, container.clientWidth);
-      const h = Math.max(1, container.clientHeight);
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
-      renderer.setSize(w, h, false);
-    };
-    handleResize();
-    const resizeObserver = new ResizeObserver(handleResize);
-    resizeObserver.observe(container);
-
-    // =========================================================================
-    // 5. 60/120HZ DETERMINISTIC ANIMATION & ZERO-WASTE rAF LIFECYCLE LOOP
-    // =========================================================================
-    let rafId = 0;
-    let lastTimeMs = performance.now();
-    let simElapsedSec = 0;
-    let activeThemeDark = initialDark;
-    const lifecycle = createRafLifecycleController(!document.hidden, true);
-    const fpsTracker = createFpsTelemetryTracker(500);
-
-    const tmpWorldPos = new THREE.Vector3();
-    const tmpWorldNormal = new THREE.Vector3();
-    const tmpAimPos = new THREE.Vector3();
-    const tmpProj = new THREE.Vector3();
-    const tmpRearWorld = new THREE.Vector3();
-    const tmpMid1 = new THREE.Vector3();
-    const tmpMid2 = new THREE.Vector3();
-    const tmpBaseOffset = new THREE.Vector3();
-    const tmpSpherical = new THREE.Spherical();
-    const tmpAimDir = new THREE.Vector3();
-    const tmpAimBias = new THREE.Vector3(0.42, 0.14, 0.22);
-    const tmpMidOffset1 = new THREE.Vector3(0.28, 0.22, 0.16);
-    const tmpMidOffset2 = new THREE.Vector3(0.14, 0.32, -0.14);
-    const boomAnchor = new THREE.Vector3(1.12, 2.35, -0.78);
-    const beamColor = new THREE.Color();
-    const glowColor = new THREE.Color();
-    const melaninTargetColor = new THREE.Color();
-    const normalMatrix = new THREE.Matrix3();
-    let umbilicalFrameCounter = 0;
-
-    // Respect OS prefers-reduced-motion dynamically
-    const motionMql =
-      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-        ? window.matchMedia('(prefers-reduced-motion: reduce)')
-        : null;
-    reducedMotionRef.current = motionMql ? motionMql.matches : false;
-    const handleReducedMotionChange = (ev: MediaQueryListEvent) => {
-      reducedMotionRef.current = ev.matches;
-    };
-    motionMql?.addEventListener?.('change', handleReducedMotionChange);
-
-    // Wire VIP Pro Studio camera reset & play/pause hotkeys
-    resetOrbitRef.current = () => {
-      userOrbitYaw = 0;
-      userOrbitPitch = 0;
-      onChangeCameraModeRef.current('clinical-orbit');
-    };
-    const handleStudioToggleSim = () => {
-      setSimPaused((prev) => !prev);
-    };
-    const handleStudioResetCam = () => {
-      resetOrbitRef.current?.();
-    };
-    window.addEventListener(STUDIO_EVENTS.toggleSim, handleStudioToggleSim);
-    window.addEventListener(STUDIO_EVENTS.resetCamera, handleStudioResetCam);
-
-    const animate = (nowMs: number) => {
-      if (!lifecycle.shouldRun()) {
-        rafId = 0;
-        return;
-      }
-      rafId = window.requestAnimationFrame(animate);
-      const rawFrameMs = nowMs - lastTimeMs;
-      const dt = clampFrameDelta(nowMs, lastTimeMs, 0.05);
-      lastTimeMs = nowMs;
-      const motionScale = resolveMotionScale(reducedMotionRef.current, simPausedRef.current);
-      simElapsedSec += dt * motionScale;
-      const elapsedSec = simElapsedSec;
-
-      // Throttled 500ms FPS / Frame-Time telemetry update via DOM ref (0 React re-renders)
-      const fpsSnap = fpsTracker.recordFrame(rawFrameMs, nowMs);
-      if (fpsSnap && fpsTextRef.current && !simPausedRef.current) {
-        fpsTextRef.current.textContent = reducedMotionRef.current
-          ? `${fpsSnap.label} · RM`
-          : fpsSnap.label;
+        runtime.invalidateShadows();
       }
 
-      const cal = calibrationRef.current;
-      const mode = cameraModeRef.current;
-      const isDarkNow = themeRef.current === 'dark';
-
-      // Sync environment lighting if user toggles theme
-      if (isDarkNow !== activeThemeDark) {
-        activeThemeDark = isDarkNow;
-        envTexture.dispose();
-        envTexture = createStudioEnvironment(renderer, isDarkNow);
-        scene.environment = envTexture;
-        hemiLight.intensity = isDarkNow ? 0.85 : 1.25;
-        keyLight.intensity = isDarkNow ? 1.75 : 2.05;
-        roseFillLight.intensity = isDarkNow ? 0.72 : 1.0;
+      if (s.cameraMode !== lastCameraMode) {
+        lastCameraMode = s.cameraMode;
+        const p = CAMERA_PRESETS[s.cameraMode];
+        orbit.targetYaw = p.yaw;
+        orbit.targetPitch = p.pitch;
+        orbit.targetRadius = p.radius;
+        orbit.targetX = p.target[0];
+        orbit.targetY = p.target[1];
+        orbit.targetZ = p.target[2];
       }
 
-      // Reset user drag offset cleanly whenever user switches camera preset mode
-      if (mode !== lastCameraMode) {
-        lastCameraMode = mode;
-        userOrbitYaw = 0;
-        userOrbitPitch = 0;
+      if (s.pulseTriggerId !== lastPulseId) {
+        lastPulseId = s.pulseTriggerId;
+        pulseFlash = 1.0;
+        recoilOffset = 0.085;
       }
-
-      // Advance fractional pulse & thermal guard block animations
-      const pState = pulseStateRef.current;
-      const pulseDt = simPausedRef.current ? 0 : dt;
-      if (pState.pulseProgress < 1.0) {
-        pState.pulseProgress = Math.min(1.0, pState.pulseProgress + pulseDt / 1.35);
+      if (s.blockedFlashId !== lastBlockedId) {
+        lastBlockedId = s.blockedFlashId;
+        pulseFlash = 0.85;
       }
-      if (pState.blockedProgress < 1.0) {
-        pState.blockedProgress = Math.min(1.0, pState.blockedProgress + pulseDt / 1.15);
-      }
-      const isPulsing = pState.pulseProgress < 1.0;
-      const pulseEnvelope = isPulsing ? Math.sin(pState.pulseProgress * Math.PI) : 0;
-      const isBlockedFlashing = pState.blockedProgress < 1.0;
-      const blockEnvelope = isBlockedFlashing
-        ? Math.sin(pState.blockedProgress * Math.PI * 3) * (1 - pState.blockedProgress)
-        : 0;
+      pulseFlash = dampValue(pulseFlash, 0.28, 3.6, dt);
+      recoilOffset = dampValue(recoilOffset, 0, 8.5, dt);
 
-      // Subtle breathing turntable presence on bust (steady under reduced motion)
-      const swayAmp = reducedMotionRef.current
-        ? 0
-        : mode === 'dermal-xray'
-        ? 0.01
-        : 0.045;
-      bustRoot.rotation.y = BUST_ROT_Y + Math.sin(elapsedSec * 0.42) * swayAmp;
+      orbit.yaw = dampValue(orbit.yaw, orbit.targetYaw, 6.2, dt);
+      orbit.pitch = dampValue(orbit.pitch, orbit.targetPitch, 6.2, dt);
+      orbit.radius = dampValue(orbit.radius, orbit.targetRadius, 6.2, dt);
+      orbit.curX = dampValue(orbit.curX, orbit.targetX, 6.2, dt);
+      orbit.curY = dampValue(orbit.curY, orbit.targetY, 6.2, dt);
+      orbit.curZ = dampValue(orbit.curZ, orbit.targetZ, 6.2, dt);
 
-      // Update camera smoothly toward active preset + user orbit offset (frame-rate-independent)
-      const preset = CAMERA_PRESETS[mode];
-      desiredCamTarget.set(...preset.target);
-      tmpBaseOffset.set(
-        preset.pos[0] - preset.target[0],
-        preset.pos[1] - preset.target[1],
-        preset.pos[2] - preset.target[2]
+      const cosP = Math.cos(orbit.pitch);
+      camera.position.set(
+        orbit.curX + Math.sin(orbit.yaw) * cosP * orbit.radius,
+        orbit.curY + Math.sin(orbit.pitch) * orbit.radius,
+        orbit.curZ + Math.cos(orbit.yaw) * cosP * orbit.radius,
       );
-      if (userOrbitYaw !== 0 || userOrbitPitch !== 0) {
-        tmpSpherical.setFromVector3(tmpBaseOffset);
-        tmpSpherical.theta += userOrbitYaw;
-        tmpSpherical.phi = Math.max(0.75, Math.min(2.05, tmpSpherical.phi + userOrbitPitch));
-        tmpBaseOffset.setFromSpherical(tmpSpherical);
-      }
-      desiredCamPos.copy(desiredCamTarget).add(tmpBaseOffset);
+      camera.lookAt(orbit.curX, orbit.curY, orbit.curZ);
 
-      const camSmooth = smoothExpAlpha(6.2, dt);
-      currentCamPos.lerp(desiredCamPos, camSmooth);
-      currentCamTarget.lerp(desiredCamTarget, camSmooth);
-      camera.position.copy(currentCamPos);
-      camera.lookAt(currentCamTarget);
-
-      // Wavelength optical colors
-      beamColor.set(cal.interlockBlocked ? '#DC2626' : cal.wavelength.beamHex);
-      glowColor.set(cal.interlockBlocked ? '#F59E0B' : cal.wavelength.glowHex);
-
-      // Update 5 Facial Zone Beacons & locate active world target
-      bustRoot.updateMatrixWorld(true);
-      normalMatrix.getNormalMatrix(bustRoot.matrixWorld);
-
-      for (const zv of zoneVisuals) {
-        const isActive = zv.zoneId === cal.zone.id;
-        if (isActive) {
-          zv.ringMat.color.copy(beamColor);
-          zv.ringMat.emissive.copy(glowColor);
-          zv.ringMat.emissiveIntensity = 0.75 + pulseEnvelope * 1.4;
-          zv.dotMat.emissive.copy(glowColor);
-          zv.dotMat.emissiveIntensity = 0.9 + pulseEnvelope * 1.8;
-          zv.haloMat.color.copy(glowColor);
-          zv.haloMat.opacity = 0.48 + Math.sin(elapsedSec * 4.2) * 0.16 + pulseEnvelope * 0.35;
-          const s = 1.0 + Math.sin(elapsedSec * 4.2) * 0.12 + pulseEnvelope * 0.35;
-          zv.haloMesh.scale.set(s, s, 1);
-
-          tmpWorldPos.copy(zv.localPos).applyMatrix4(bustRoot.matrixWorld);
-          tmpWorldNormal.copy(zv.localNormal).applyMatrix3(normalMatrix).normalize();
-        } else {
-          zv.ringMat.color.setHex(0xb89254);
-          zv.ringMat.emissive.setHex(0x8e6d3b);
-          zv.ringMat.emissiveIntensity = 0.25;
-          zv.dotMat.emissive.setHex(0xd4b681);
-          zv.dotMat.emissiveIntensity = 0.4;
-          zv.haloMat.opacity = 0.0;
-        }
+      // Dirty-checked OCT cutaway & 12-week collagen remodeling matrix update
+      const cutLocalY = depthMmToBlockLocalY(s.octSliceMm);
+      const cutWorldY = depthMmToWorldY(s.octSliceMm);
+      const cutSig = `${s.octCutawayEnabled}:${s.octSliceMm.toFixed(2)}:${s.roadmapWeek}`;
+      if (cutSig !== lastCutSig || s.roadmapWeek !== lastWeek) {
+        lastCutSig = cutSig;
+        lastWeek = s.roadmapWeek;
+        updateSectionCutawayUniforms(sectionCutMat, cutWorldY, s.octCutawayEnabled);
+        subsurfaceMat.uniforms.uCutEnabled.value = s.octCutawayEnabled ? 1.0 : 0.0;
+        subsurfaceMat.uniforms.uCutDepthY.value = cutLocalY;
+        octScanPlane.visible = s.octCutawayEnabled;
+        octScanPlane.position.y = cutLocalY;
+        updateAllStrataInstancing(s.roadmapWeek, cutLocalY, s.octCutawayEnabled);
+        runtime.invalidateShadows();
       }
 
-      // Smoothly glide the articulated 3D Swiss Sapphire Laser Handpiece to target zone
-      const hpSmooth = smoothExpAlpha(7.5, dt);
-      smoothAimTarget.lerp(tmpWorldPos, hpSmooth);
-      smoothAimNormal.lerp(tmpWorldNormal, hpSmooth).normalize();
-
-      // Ergonomic clinical aim axis slightly angled right/upward so it never blocks face symmetry
-      tmpAimDir.copy(smoothAimNormal).add(tmpAimBias).normalize();
-      tmpAimPos.copy(smoothAimTarget).addScaledVector(tmpAimDir, HANDPIECE_STANDOFF);
-      smoothHandpiecePos.lerp(tmpAimPos, hpSmooth);
-
-      handpieceGroup.position.copy(smoothHandpiecePos);
-      handpieceGroup.lookAt(smoothAimTarget);
-      // Since lookAt points +Z toward target, rotate Y by PI so tip (-Z) points cleanly at target
-      handpieceGroup.rotateY(Math.PI);
-
-      // Update Handpiece LED Ring & Aiming / Fractional Pulse Beams
-      handpieceLedMat.color.copy(beamColor);
-      handpieceLedMat.emissive.copy(glowColor);
-      handpieceLedMat.emissiveIntensity =
-        1.15 + pulseEnvelope * 2.2 + Math.abs(blockEnvelope) * 2.5;
-
-      guideBeamMat.color.copy(glowColor);
-      guideBeamMat.opacity = cal.interlockBlocked
-        ? 0.08 + Math.abs(blockEnvelope) * 0.28
-        : 0.2 + Math.sin(elapsedSec * 3.5) * 0.04;
-
-      pulseRayMat.color.copy(glowColor);
-      pulseRayMat.opacity = isPulsing ? pulseEnvelope * 0.92 : 0;
-      pulseCoreMat.opacity = isPulsing ? pulseEnvelope * 0.98 : 0;
-
-      // Update Impact Glow & Concentric Pulse Wave on Bust Surface
-      impactGroup.position.copy(smoothAimTarget).addScaledVector(smoothAimNormal, 0.015);
-      impactGroup.quaternion.setFromUnitVectors(zAxis, smoothAimNormal);
-      impactGlowMat.color.copy(glowColor);
-      impactGlowMat.opacity = cal.interlockBlocked
-        ? 0.12 + Math.abs(blockEnvelope) * 0.45
-        : 0.22 + pulseEnvelope * 0.72;
-      const gScale = 0.85 + pulseEnvelope * 0.95;
-      impactGlowDisc.scale.set(gScale, gScale, 1);
-
-      impactWaveMat.color.copy(glowColor);
-      impactWaveMat.opacity = isPulsing ? (1 - pState.pulseProgress) * 0.85 : 0;
-      const wScale = 0.8 + pState.pulseProgress * 2.6;
-      impactWaveRing.scale.set(wScale, wScale, 1);
-
-      interlockShieldMat.opacity = isBlockedFlashing
-        ? Math.max(0, Math.abs(blockEnvelope) * 0.92)
-        : cal.interlockBlocked
-        ? 0.34 + Math.sin(elapsedSec * 5.2) * 0.12
-        : 0;
-      const shScale = 1.0 + Math.abs(blockEnvelope) * 0.35;
-      interlockShieldRing.scale.set(shScale, shScale, 1);
-
-      // Update Cryogen Mist Burst Particle System
-      const posAttr = mistGeo.getAttribute('position') as THREE.BufferAttribute;
-      if (isPulsing && pState.pulseWithCryogen) {
-        const pt = pState.pulseProgress;
-        mistMat.opacity = Math.sin(Math.min(1, pt * 1.15) * Math.PI) * 0.88;
-        for (let i = 0; i < mistSeeds.length; i += 1) {
-          const s = mistSeeds[i];
-          const localT = Math.max(0, Math.min(1, pt * 1.35 * s.speed - s.phaseOffset * 0.25));
-          const travel = localT * HANDPIECE_STANDOFF;
-          const spread = localT * s.spreadRadius * 1.35;
-          posAttr.setXYZ(
-            i,
-            0.048 * (1 - localT) + s.dirX * spread,
-            -0.038 * (1 - localT) + s.dirY * spread,
-            -travel
-          );
-        }
-        posAttr.needsUpdate = true;
-      } else if (cal.cryogenOn) {
-        // Gentle idle chilled micro-vapor wisps around DCD nozzle
-        mistMat.opacity = 0.22;
-        for (let i = 0; i < mistSeeds.length; i += 1) {
-          const s = mistSeeds[i];
-          const cycle = (elapsedSec * 0.9 * s.speed + s.phaseOffset) % 1;
-          const travel = cycle * 0.24;
-          const spread = cycle * s.spreadRadius * 0.45;
-          posAttr.setXYZ(
-            i,
-            0.05 + s.dirX * spread,
-            -0.038 + s.dirY * spread,
-            -travel
-          );
-        }
-        posAttr.needsUpdate = true;
-      } else {
-        mistMat.opacity = 0;
+      // Dirty-checked fractional beam grid (zero per-frame JS array allocations!)
+      const calSig = `${s.calibration.calibrationCode}:${s.calibration.fluenceJcm2}:${s.calibration.interlockBlocked}`;
+      if (calSig !== lastCalSig) {
+        lastCalSig = calSig;
+        cachedPulseGrid = generateFractionalPulseGrid(s.calibration);
       }
 
-      // Periodically flex the fiber-optic umbilical tube smoothly every 2 frames
-      umbilicalFrameCounter += 1;
-      if (umbilicalFrameCounter % 2 === 0) {
-        handpieceGroup.updateMatrixWorld(true);
-        tmpRearWorld.set(0, 0, 0.95).applyMatrix4(handpieceGroup.matrixWorld);
-        tmpMid1.lerpVectors(tmpRearWorld, boomAnchor, 0.34).add(tmpMidOffset1);
-        tmpMid2.lerpVectors(tmpRearWorld, boomAnchor, 0.72).add(tmpMidOffset2);
-        umbilicalCurve.points[0].copy(tmpRearWorld);
-        umbilicalCurve.points[1].copy(tmpMid1);
-        umbilicalCurve.points[2].copy(tmpMid2);
-        umbilicalCurve.points[3].copy(boomAnchor);
-
-        const nextGeo = new THREE.TubeGeometry(umbilicalCurve, 20, 0.022, 8, false);
-        umbilicalMesh.geometry.dispose();
-        umbilicalMesh.geometry = nextGeo;
+      for (const [wl, mat] of cartridgeCoreMats.entries()) {
+        mat.emissiveIntensity = wl === s.calibration.wavelength.wavelengthNm ? 1.95 : 0.45;
       }
 
-      // =======================================================================
-      // Update 3D Translucent Multi-Layer Skin Strata Cutaway Slab
-      // =======================================================================
-      melaninTargetColor.set(cal.epidermalMelaninHex);
-      epidermisMat.color.lerp(melaninTargetColor, smoothExpAlpha(8, dt));
-      melaninGranuleMat.opacity = 0.2 + (cal.fitzpatrick / 6) * 0.65;
-      cryoSurfaceMat.opacity = cal.cryogenOn
-        ? 0.26 + (isPulsing && pState.pulseWithCryogen ? pulseEnvelope * 0.45 : 0)
-        : 0.0;
+      // Aim articulated champagne-gold Swiss laser handpiece at zone spot on dermal cross-section
+      const [spotX, spotZ] = zoneToSurfaceOffsetXZ(s.calibration.zone.code);
+      const hitWorldY = s.octCutawayEnabled ? Math.min(BLOCK_TOP_Y, cutWorldY) : BLOCK_TOP_Y;
+      const tipX = spotX + 0.56;
+      const tipY = hitWorldY + 0.64 + recoilOffset;
+      const tipZ = spotZ + 0.1;
 
-      // Collagen fibers softly glow brighter as Collagen Remodeling Index climbs
-      const remodelNorm = cal.collagenRemodelingIndex / 100;
-      collagenFiberMat.emissiveIntensity = 0.18 + remodelNorm * 0.55 + pulseEnvelope * 0.65;
+      handpiecePivot.position.set(tipX, tipY, tipZ);
+      handpiecePivot.scale.setScalar(0.76);
+      scratch.vec3A.set(spotX, hitWorldY, spotZ);
+      scratch.vec3B.set(tipX, tipY, tipZ).sub(scratch.vec3A).normalize();
+      scratch.quatA.setFromUnitVectors(scratch.vec3C.set(0, 1, 0), scratch.vec3B);
+      handpiecePivot.quaternion.copy(scratch.quatA);
 
-      // Slide Live Penetration Depth Plane smoothly
-      const targetPlaneY = depthMmToSlabY(cal.penetrationDepthMm);
-      depthPlaneMesh.position.y += (targetPlaneY - depthPlaneMesh.position.y) * (1 - Math.exp(-9 * dt));
-      depthRimLine.position.y = depthPlaneMesh.position.y;
-      depthPlaneMat.color.copy(glowColor);
-      depthPlaneMat.opacity =
-        (mode === 'dermal-xray' ? 0.34 : 0.22) + pulseEnvelope * 0.24;
-      depthRimMat.color.copy(beamColor);
-
-      // Update all 25 Fractional Laser Micro-Columns inside the 3D Cutaway Slab
-      const cols = fractionalColumnsRef.current;
-      const xrayBoost = mode === 'dermal-xray' ? 1.0 : 0.62;
-      for (let i = 0; i < slabColumns.length && i < cols.length; i += 1) {
-        const entry = slabColumns[i];
-        const data = cols[i];
-        const colTipY = depthMmToSlabY(data.depthMm);
-        const colHeight = Math.max(0.08, 0.65 - colTipY);
-
-        entry.shaft.scale.set(
-          1 + pulseEnvelope * 0.45,
-          colHeight,
-          1 + pulseEnvelope * 0.45
-        );
-        entry.shaft.position.y = 0.65 - colHeight / 2;
-        entry.tip.position.y = colTipY;
-
-        // Deterministic center-outward firing wave during active pulse
-        const waveLocal = isPulsing
-          ? Math.max(
-              0,
-              Math.sin(
-                Math.max(0, Math.min(1, pState.pulseProgress * 1.25 - data.phaseDelayMs / 650)) *
-                  Math.PI
-              )
-            )
-          : 0;
-
-        entry.shaftMat.color.copy(beamColor);
-        entry.shaftMat.opacity = Math.min(
-          0.95,
-          (0.28 + data.intensity01 * 0.26) * xrayBoost + waveLocal * 0.55
-        );
-
-        entry.tipMat.color.copy(glowColor);
-        entry.tipMat.opacity = Math.min(
-          1.0,
-          (0.55 + data.intensity01 * 0.32) * xrayBoost + waveLocal * 0.45
-        );
-        const tipScale = (mode === 'dermal-xray' ? 1.15 : 0.92) + waveLocal * 0.85;
-        entry.tip.scale.set(tipScale, tipScale, tipScale);
-      }
-
-      renderer.render(scene, camera);
-
-      // =======================================================================
-      // Project 3D Callouts to Crisp Swiss Hairline DOM Pins (Zero React Re-render)
-      // =======================================================================
-      const width = container.clientWidth;
-      const height = container.clientHeight;
-      const showBustPins = mode !== 'dermal-xray';
-
-      for (const zv of zoneVisuals) {
-        const el = zoneLabelRefs.current[zv.zoneId];
-        if (!el) continue;
-        if (!showBustPins) {
-          el.style.opacity = '0';
-          el.style.pointerEvents = 'none';
-          continue;
-        }
-        tmpProj.copy(zv.localPos).applyMatrix4(bustRoot.matrixWorld);
-        // Slightly offset along normal so pin clears skin surface
-        tmpWorldNormal.copy(zv.localNormal).applyMatrix3(normalMatrix).normalize();
-        tmpProj.addScaledVector(tmpWorldNormal, 0.045);
-        tmpProj.project(camera);
-
-        const visible = tmpProj.z < 1 && tmpProj.x > -0.96 && tmpProj.x < 0.96 && tmpProj.y > -0.92 && tmpProj.y < 0.92;
-        if (!visible) {
-          el.style.opacity = '0';
-          el.style.pointerEvents = 'none';
-        } else {
-          const sx = (tmpProj.x * 0.5 + 0.5) * width;
-          const sy = (-tmpProj.y * 0.5 + 0.5) * height;
-          el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -50%)`;
-          el.style.opacity = '1';
-          el.style.pointerEvents = 'auto';
-        }
-      }
-
-      // Slab header callout in Clinical Orbit mode
-      if (slabHeaderRef.current) {
-        if (mode === 'clinical-orbit') {
-          tmpProj.set(0, 0.86, 0).applyMatrix4(slabGroup.matrixWorld).project(camera);
-          const sx = (tmpProj.x * 0.5 + 0.5) * width;
-          const sy = (-tmpProj.y * 0.5 + 0.5) * height;
-          slabHeaderRef.current.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -50%)`;
-          slabHeaderRef.current.style.opacity = '1';
-        } else {
-          slabHeaderRef.current.style.opacity = '0';
-        }
-      }
-
-      // Strata callouts in Dermal Depth X-Ray mode
-      const strataAnchors: Record<string, number> = {
-        epidermis: 0.575,
-        'papillary-dermis': 0.3,
-        'reticular-collagen': -0.275,
-      };
-      for (const spec of SKIN_STRATA) {
-        const el = strataLabelRefs.current[spec.id];
-        if (!el) continue;
-        if (mode === 'dermal-xray') {
-          tmpProj
-            .set(-SLAB_W * 0.56, strataAnchors[spec.id], SLAB_D * 0.45)
-            .applyMatrix4(slabGroup.matrixWorld)
-            .project(camera);
-          const sx = Math.max(88, Math.min(width - 96, (tmpProj.x * 0.5 + 0.5) * width));
-          const sy = Math.max(66, Math.min(height - 32, (-tmpProj.y * 0.5 + 0.5) * height));
-          el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -50%)`;
-          el.style.opacity = '1';
-        } else {
-          el.style.opacity = '0';
-        }
-      }
-
-      // Live Beam Depth Ruler Callout in Dermal Depth X-Ray mode
-      if (beamDepthTagRef.current) {
-        if (mode === 'dermal-xray') {
-          tmpProj
-            .set(SLAB_W * 0.56, depthPlaneMesh.position.y, SLAB_D * 0.48)
-            .applyMatrix4(slabGroup.matrixWorld)
-            .project(camera);
-          const sx = Math.max(90, Math.min(width - 92, (tmpProj.x * 0.5 + 0.5) * width));
-          const sy = Math.max(66, Math.min(height - 32, (-tmpProj.y * 0.5 + 0.5) * height));
-          beamDepthTagRef.current.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -50%)`;
-          beamDepthTagRef.current.style.opacity = '1';
-        } else {
-          beamDepthTagRef.current.style.opacity = '0';
-        }
-      }
-    };
-
-    const startLoop = () => {
-      if (!lifecycle.shouldRun() || rafId !== 0) return;
-      lastTimeMs = performance.now();
-      fpsTracker.reset(lastTimeMs);
-      rafId = window.requestAnimationFrame(animate);
-    };
-
-    const stopLoop = () => {
-      if (rafId !== 0) {
-        window.cancelAnimationFrame(rafId);
-        rafId = 0;
-      }
-      if (fpsTextRef.current && !lifecycle.shouldRun()) {
-        fpsTextRef.current.textContent = 'IDLE · 0% GPU';
-      }
-    };
-
-    const syncLoopState = () => {
-      if (lifecycle.shouldRun()) {
-        startLoop();
-      } else {
-        stopLoop();
-      }
-    };
-
-    const handleVisibilityChange = () => {
-      lifecycle.setTabVisible(!document.hidden);
-      syncLoopState();
-    };
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-
-    let intersectionObserver: IntersectionObserver | null = null;
-    if (typeof IntersectionObserver !== 'undefined') {
-      intersectionObserver = new IntersectionObserver(
-        (entries) => {
-          const entry = entries[0];
-          if (!entry) return;
-          lifecycle.setInViewport(entry.isIntersecting);
-          syncLoopState();
-        },
-        { threshold: 0.05 }
+      // Zero-alloc articulated wrist gimbal + forearm strut connecting elbow directly to handpiece tail!
+      const tailX = tipX + scratch.vec3B.x * 1.079;
+      const tailY = tipY + scratch.vec3B.y * 1.079;
+      const tailZ = tipZ + scratch.vec3B.z * 1.079;
+      wristGimbal.position.set(tailX, tailY, tailZ);
+      scratch.vec3D.set(GANTRY_ELBOW_X - tailX, GANTRY_ELBOW_Y - tailY, GANTRY_ELBOW_Z - tailZ);
+      const forearmLen = Math.max(0.08, scratch.vec3D.length());
+      scratch.vec3D.multiplyScalar(1 / forearmLen);
+      forearmStrut.position.set(
+        (GANTRY_ELBOW_X + tailX) * 0.5,
+        (GANTRY_ELBOW_Y + tailY) * 0.5,
+        (GANTRY_ELBOW_Z + tailZ) * 0.5,
       );
-      intersectionObserver.observe(stageRootRef.current ?? container);
-    }
+      scratch.quatA.setFromUnitVectors(scratch.vec3C.set(0, 1, 0), scratch.vec3D);
+      forearmStrut.quaternion.copy(scratch.quatA);
+      forearmStrut.scale.set(1, forearmLen, 1);
 
-    syncLoopState();
+      const beamLen = scratch.vec3D.set(tipX - spotX, tipY - hitWorldY, tipZ - spotZ).length();
+      primaryBeamMesh.position.set((tipX + spotX) * 0.5, (tipY + hitWorldY) * 0.5, (tipZ + spotZ) * 0.5);
+      primaryBeamMesh.quaternion.copy(handpiecePivot.quaternion);
+      primaryBeamMesh.scale.set(1, Math.max(0.15, beamLen), 1);
+
+      const beamHex = s.calibration.wavelength.beamHex;
+      wlRingMat.color.set(beamHex);
+      wlRingMat.emissive.set(beamHex);
+      (archCoveMat.uniforms.uBeamTint.value as THREE.Color).set(beamHex);
+      beamShaderMat.uniforms.uTime.value = elapsedSec;
+      (beamShaderMat.uniforms.uBeamColor.value as THREE.Color).set(beamHex);
+      beamShaderMat.uniforms.uPulseFlash.value = pulseFlash;
+      beamShaderMat.uniforms.uBlocked.value = s.calibration.interlockBlocked ? 1.0 : 0.0;
+      reticleMat.color.set(s.calibration.interlockBlocked ? '#DC2626' : beamHex);
+      reticleMesh.position.set(spotX, hitWorldY + 0.022, spotZ);
+      const reticleScale = 0.94 + Math.sin(elapsedSec * 4.2) * 0.06 + pulseFlash * 0.16;
+      reticleMesh.scale.set(reticleScale, 1, reticleScale);
+
+      fracBeamMat.color.set(beamHex);
+      fracBeamMat.opacity = (s.calibration.interlockBlocked ? 0.28 : 0.68) + pulseFlash * 0.3;
+      const penFactor = Math.min(1, s.calibration.diffusionDepthMm / HISTOLOGY_TOTAL_MM);
+      const topLocalY = s.octCutawayEnabled ? Math.min(BLOCK_H * 0.5, cutLocalY) : BLOCK_H * 0.5;
+      for (let i = 0; i < FRAC_COUNT; i += 1) {
+        const col = cachedPulseGrid[i];
+        const colDepthWorld = Math.max(0.14, (col.depthMm / HISTOLOGY_TOTAL_MM) * BLOCK_H * 1.15);
+        const cx = spotX + col.u * 0.24;
+        const cz = spotZ + col.v * 0.24;
+        const cy = topLocalY - colDepthWorld * 0.5;
+        scratch.vec3A.set(cx, cy, cz);
+        scratch.quatA.identity();
+        scratch.vec3C.set(0.88 + pulseFlash * 0.52, colDepthWorld, 0.88 + pulseFlash * 0.52);
+        scratch.mat4A.compose(scratch.vec3A, scratch.quatA, scratch.vec3C);
+        fracBeamInst.setMatrixAt(i, scratch.mat4A);
+      }
+      fracBeamInst.instanceMatrix.needsUpdate = true;
+
+      const cryoActive = s.calibration.cryogenOn ? 1.0 : 0.0;
+      cryoMistMesh.visible = s.calibration.cryogenOn;
+      if (s.calibration.cryogenOn) {
+        const nozX = tipX + 0.15;
+        const nozY = tipY + 0.04;
+        const nozZ = tipZ + 0.04;
+        const cLen = scratch.vec3D.set(nozX - spotX, nozY - hitWorldY, nozZ - spotZ).length();
+        cryoMistMesh.position.set((nozX + spotX) * 0.5, (nozY + hitWorldY) * 0.5, (nozZ + spotZ) * 0.5);
+        scratch.vec3B.set(nozX - spotX, nozY - hitWorldY, nozZ - spotZ).normalize();
+        scratch.quatA.setFromUnitVectors(scratch.vec3C.set(0, 1, 0), scratch.vec3B);
+        cryoMistMesh.quaternion.copy(scratch.quatA);
+        cryoMistMesh.scale.set(1, Math.max(0.2, cLen), 1);
+      }
+      cryoMistMat.uniforms.uTime.value = elapsedSec;
+      cryoMistMat.uniforms.uActive.value = cryoActive;
+      cryoMistMat.uniforms.uBurst.value = pulseFlash;
+
+      const isXray = s.cameraMode === 'dermal-xray' || s.cameraMode === 'collagen-xray';
+      const targetXray = isXray ? 1.0 : 0.0;
+      subsurfaceMat.uniforms.uTime.value = elapsedSec;
+      (subsurfaceMat.uniforms.uEpidermisColor.value as THREE.Color).set(s.calibration.epidermalMelaninHex);
+      (subsurfaceMat.uniforms.uLaserHitPos.value as THREE.Vector3).set(spotX, hitWorldY, spotZ);
+      (subsurfaceMat.uniforms.uBeamColor.value as THREE.Color).set(beamHex);
+      subsurfaceMat.uniforms.uWavelengthNm.value = s.calibration.wavelength.wavelengthNm;
+      subsurfaceMat.uniforms.uPenetrationNorm.value = Math.max(0.16, Math.min(0.88, penFactor * 1.25));
+      subsurfaceMat.uniforms.uPulseEnergy.value = pulseFlash;
+      subsurfaceMat.uniforms.uCryoActive.value = cryoActive;
+      subsurfaceMat.uniforms.uFitzpatrickMelanin.value = 0.45 + (s.calibration.fitzpatrick - 1) * 0.34;
+      subsurfaceMat.uniforms.uCollagenBoost.value = s.roadmapWeek / 12;
+      subsurfaceMat.uniforms.uXrayMode.value = dampValue(
+        subsurfaceMat.uniforms.uXrayMode.value as number,
+        targetXray,
+        6.5,
+        dt,
+      );
+      subsurfaceMat.depthWrite = (subsurfaceMat.uniforms.uXrayMode.value as number) < 0.35;
+
+      melanoMat.color.set(
+        s.calibration.fitzpatrick >= 5
+          ? '#2C180E'
+          : s.calibration.fitzpatrick >= 3
+          ? '#5E361E'
+          : '#8E6244',
+      );
+
+      capMat.emissiveIntensity = 0.28 + 0.14 * Math.sin(elapsedSec * 3.8 * motionScale + 0.4) + pulseFlash * 0.22;
+      collagenMat.emissiveIntensity =
+        0.14 + (s.roadmapWeek / 12) * 0.2 + (s.calibration.wavelength.wavelengthNm === 1064 ? pulseFlash * 0.28 : 0);
+
+      const frameWorkMs = isSwiftShader
+        ? Math.max(16.6, runtime.lastRenderWorkMs)
+        : Math.max(dt * 1000, 16.6);
+      const snap = fpsTracker.recordFrame(frameWorkMs, performance.now());
+      if (snap) {
+        setFpsLabel((prev) => (prev === snap.label ? prev : snap.label));
+      }
+
+      // Pure hover-only callout projection (leaves hero view 100% unobstructed)
+      calloutAccum += Math.max(effDt, dt);
+      if (calloutAccum >= 0.15) {
+        calloutAccum = 0;
+        if (!s.hoveredStratum) {
+          setCalloutPins((prev) => (prev.length === 0 ? prev : []));
+        } else {
+          const w = container.clientWidth || 1000;
+          const h = container.clientHeight || 640;
+          const pins = calloutManager.projectVisiblePins(
+            calloutAnchors,
+            {
+              hoveredId: s.hoveredStratum,
+              selectedId: null,
+            },
+            camera,
+            w,
+            h,
+            16,
+          );
+          setCalloutPins(pins);
+        }
+      }
+    });
+
+    runtime.renderSingleFrame(0.016);
 
     return () => {
-      lifecycle.markDisposed();
-      stopLoop();
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      intersectionObserver?.disconnect();
-      motionMql?.removeEventListener?.('change', handleReducedMotionChange);
-      window.removeEventListener(STUDIO_EVENTS.toggleSim, handleStudioToggleSim);
-      window.removeEventListener(STUDIO_EVENTS.resetCamera, handleStudioResetCam);
-      resetOrbitRef.current = null;
-      resizeObserver.disconnect();
-      renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
-      window.removeEventListener('pointermove', handlePointerMove);
-      window.removeEventListener('pointerup', handlePointerUp);
-
-      envTexture.dispose();
-      shadowTex.dispose();
-      impactGlowTex.dispose();
-      mistSpriteTex.dispose();
-
-      scene.traverse((obj) => {
-        if (obj instanceof THREE.Mesh || obj instanceof THREE.Line || obj instanceof THREE.Points) {
-          obj.geometry?.dispose();
-          const mat = obj.material;
-          if (Array.isArray(mat)) {
-            mat.forEach((m) => m.dispose());
-          } else {
-            mat?.dispose();
-          }
-        }
-      });
-
-      renderer.dispose();
-      if (renderer.domElement.parentNode === container) {
-        container.removeChild(renderer.domElement);
-      }
+      reducedMotionQuery?.removeEventListener?.('change', handleMotionPref);
+      canvas.removeEventListener('pointerdown', handlePointerDown);
+      canvas.removeEventListener('pointermove', handlePointerMove);
+      canvas.removeEventListener('pointerup', handlePointerUp);
+      canvas.removeEventListener('pointercancel', handlePointerUp);
+      canvas.removeEventListener('wheel', handleWheel);
+      window.removeEventListener(STUDIO_EVENTS.toggleSim, handleToggleSim);
+      window.removeEventListener(STUDIO_EVENTS.resetCamera, handleResetCam);
+      runtime.dispose();
     };
   }, []);
 
-  const riskBadgeStyle = calibration.interlockBlocked
-    ? {
-        bg: 'rgba(155, 58, 46, 0.14)',
-        border: 'rgba(155, 58, 46, 0.42)',
-        fg: 'var(--danger)',
-      }
-    : calibration.erythemaRisk === 'CAUTION'
-    ? {
-        bg: 'rgba(154, 120, 66, 0.16)',
-        border: 'rgba(154, 120, 66, 0.42)',
-        fg: 'var(--accent-strong)',
-      }
-    : {
-        bg: 'rgba(46, 91, 76, 0.14)',
-        border: 'rgba(46, 91, 76, 0.36)',
-        fg: 'var(--sage)',
-      };
-
-  const cameraButtons: Array<{
-    id: CameraMode3D;
-    label: string;
-    icon: 'orbit' | 'xray' | 'profile';
-  }> = [
-    {
-      id: 'clinical-orbit',
-      label: 'CLINICAL ORBIT',
-      icon: 'orbit',
-    },
-    {
-      id: 'dermal-xray',
-      label: 'DERMAL DEPTH X-RAY',
-      icon: 'xray',
-    },
-    {
-      id: 'side-profile',
-      label: 'SIDE PROFILE',
-      icon: 'profile',
-    },
-  ];
+  const riskBadgeStyle =
+    calibration.erythemaRisk === 'THERMAL GUARD BLOCK'
+      ? {
+          backgroundColor: 'rgba(185, 28, 28, 0.9)',
+          color: '#FFFFFF',
+          borderColor: 'rgba(248, 113, 113, 0.7)',
+        }
+      : calibration.erythemaRisk === 'CAUTION'
+      ? {
+          backgroundColor: 'rgba(180, 83, 9, 0.9)',
+          color: '#FFFFFF',
+          borderColor: 'rgba(251, 191, 36, 0.7)',
+        }
+      : {
+          backgroundColor: 'rgba(6, 95, 70, 0.9)',
+          color: '#FFFFFF',
+          borderColor: 'rgba(52, 211, 153, 0.65)',
+        };
 
   return (
-    <div
-      ref={stageRootRef}
-      data-testid="dermal-laser-3d-stage"
-      className="relative overflow-hidden rounded-2xl border select-none"
-      style={{
-        borderColor: 'var(--border-strong)',
-        background:
-          theme === 'dark'
-            ? 'radial-gradient(circle at 42% 38%, #28231E 0%, #1B1815 62%, #141210 100%)'
-            : 'radial-gradient(circle at 42% 36%, #FDFBF8 0%, #F4ECE2 56%, #E9DFD2 100%)',
-      }}
-    >
-      {/* Subtle Swiss clinical crosshair hairline grid behind 3D canvas */}
+    <div className="relative h-full w-full overflow-hidden select-none">
       <div
-        className="pointer-events-none absolute inset-0 opacity-[0.28]"
-        style={{
-          backgroundImage:
-            'linear-gradient(to right, rgba(154,120,66,0.14) 1px, transparent 1px), linear-gradient(to bottom, rgba(154,120,66,0.14) 1px, transparent 1px)',
-          backgroundSize: '48px 48px',
-        }}
+        ref={containerRef}
+        data-testid="dermal-3d-canvas-host"
+        className="absolute inset-0 h-full w-full"
+        aria-label={
+          locale === 'vi'
+            ? 'Mô hình 3D mô học lát cắt da 4.2mm & Laser Picosecond Thụy Sĩ'
+            : 'Interactive 3D 4.2mm Living Histological Dermal Cross-Section & Swiss Picosecond Laser Twin'
+        }
       />
 
-      {/* Top Floating Swiss Glass Controls (Camera Mode + Live Safety Status) */}
-      <div className="relative z-20 flex flex-wrap items-center justify-between gap-2 px-3 pt-3 sm:px-4 sm:pt-3.5 pointer-events-none">
-        <div
-          className="pointer-events-auto inline-flex flex-wrap items-center gap-1 rounded-full border p-1 backdrop-blur-md"
-          style={{
-            backgroundColor: theme === 'dark' ? 'rgba(24, 22, 20, 0.82)' : 'rgba(255, 253, 250, 0.84)',
-            borderColor: 'var(--border-strong)',
-          }}
-          role="tablist"
-          aria-label={locale === 'vi' ? 'Chế độ camera 3D' : '3D Camera Modes'}
-        >
-          {cameraButtons.map((btn) => {
-            const active = cameraMode === btn.id;
-            return (
-              <button
-                key={btn.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                data-testid={`camera-mode-${btn.id}`}
-                onClick={() => onChangeCameraMode(btn.id)}
-                className="inline-flex items-center gap-1.5 rounded-full px-2.5 sm:px-3 py-1 font-mono-tech text-[10px] font-semibold tracking-[0.11em] uppercase transition-all cursor-pointer"
-                style={{
-                  backgroundColor: active ? 'var(--ink)' : 'transparent',
-                  color: active ? 'var(--bg)' : 'var(--ink-secondary)',
-                }}
-              >
-                {btn.icon === 'orbit' && <CameraOrbitIcon className="h-3.5 w-3.5 shrink-0" />}
-                {btn.icon === 'xray' && <LayersIcon className="h-3.5 w-3.5 shrink-0" />}
-                {btn.icon === 'profile' && <Scan3DIcon className="h-3.5 w-3.5 shrink-0" />}
-                <span>{btn.label}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Top-Right Status Pill + Wave 9 Live FPS / Frame-Time Telemetry Pill */}
-        <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 sm:gap-2">
-          <div
-            data-testid="stage-fps-pill"
-            className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 backdrop-blur-md font-mono-tech text-[10px] font-semibold tracking-[0.08em]"
-            style={{
-              backgroundColor: theme === 'dark' ? 'rgba(24, 22, 20, 0.84)' : 'rgba(255, 253, 250, 0.88)',
-              borderColor: 'var(--border-strong)',
-              color: 'var(--ink-secondary)',
-            }}
-            title={locale === 'vi' ? 'Nhấn Space để tạm dừng · R để đặt lại góc quay' : 'Space: Pause/Play · R: Reset Camera'}
-          >
-            <span
-              ref={fpsDotRef}
-              className="h-1.5 w-1.5 rounded-full shrink-0"
-              style={{ backgroundColor: simPaused ? 'var(--accent)' : 'var(--sage)' }}
-            />
-            <span ref={fpsTextRef}>60 FPS · 16.7ms</span>
-            <button
-              type="button"
-              data-testid="stage-toggle-sim"
-              onClick={() => setSimPaused((p) => !p)}
-              aria-label={simPaused ? 'Resume 3D simulation' : 'Pause 3D simulation'}
-              className="ml-0.5 rounded px-1 py-0.2 border text-[9px] uppercase cursor-pointer transition-colors"
-              style={{
-                borderColor: 'var(--border)',
-                color: 'var(--ink)',
-              }}
-            >
-              {simPaused ? (locale === 'vi' ? 'Chạy' : 'Play') : (locale === 'vi' ? 'Dừng' : 'Pause')}
-            </button>
-            <button
-              type="button"
-              data-testid="stage-reset-camera"
-              onClick={() => resetOrbitRef.current?.()}
-              aria-label={locale === 'vi' ? 'Đặt lại camera 3D (R)' : 'Reset 3D camera (R)'}
-              className="rounded px-1 py-0.2 border text-[9px] uppercase cursor-pointer transition-colors"
-              style={{
-                borderColor: 'var(--border)',
-                color: 'var(--accent-strong)',
-              }}
-            >
-              R
-            </button>
-          </div>
-
-          <div
-            data-testid="erythema-risk-badge"
-            className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 backdrop-blur-md font-mono-tech text-[10px] font-semibold tracking-[0.12em] uppercase"
-            style={{
-              backgroundColor: riskBadgeStyle.bg,
-              borderColor: riskBadgeStyle.border,
-              color: riskBadgeStyle.fg,
-            }}
+      {/* Top High-Contrast Frosted Telemetry Pill */}
+      <div className="pointer-events-none absolute top-2.5 left-2.5 right-2.5 flex flex-wrap items-center justify-between gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span
+            data-testid="stage-risk-badge"
+            className="font-mono-tech inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.1em] shadow-sm"
+            style={riskBadgeStyle}
           >
             {calibration.interlockBlocked ? (
-              <AlertTriangleIcon className="h-3.5 w-3.5 shrink-0" />
+              <AlertTriangleIcon className="h-3 w-3 shrink-0" />
             ) : (
-              <ShieldCheckIcon className="h-3.5 w-3.5 shrink-0" />
+              <ShieldCheckIcon className="h-3 w-3 shrink-0" />
             )}
             <span>{calibration.erythemaRisk}</span>
-          </div>
+          </span>
 
-          <div
-            className="hidden sm:inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 backdrop-blur-md font-mono-tech text-[10px] font-medium tracking-[0.1em]"
+          <span
+            className="font-mono-tech inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-medium tracking-wide"
             style={{
-              backgroundColor: theme === 'dark' ? 'rgba(24, 22, 20, 0.78)' : 'rgba(255, 253, 250, 0.82)',
-              borderColor: 'var(--border)',
-              color: 'var(--ink-secondary)',
+              backgroundColor: 'rgba(15, 23, 42, 0.86)',
+              borderColor: 'rgba(255, 255, 255, 0.16)',
+              color: '#F8FAFC',
             }}
           >
             <span
-              className="h-1.5 w-1.5 rounded-full"
+              className="h-2 w-2 rounded-full"
               style={{ backgroundColor: calibration.wavelength.beamHex }}
             />
-            <span>
-              {calibration.wavelength.code} · {pulseCount}{' '}
-              {locale === 'vi' ? 'XUNG' : 'PULSES'}
+            <span>{calibration.wavelength.code}</span>
+            <span className="hidden sm:inline opacity-45">|</span>
+            <span className="hidden sm:inline">δ {calibration.diffusionDepthMm.toFixed(2)}mm</span>
+            <span className="hidden sm:inline opacity-45">|</span>
+            <span className="hidden sm:inline">
+              Ω {calibration.arrheniusOmegaEpi < 0.001 ? '<0.001' : calibration.arrheniusOmegaEpi.toFixed(2)}
             </span>
-          </div>
+          </span>
+
+          <span
+            data-testid="stage-lighting-badge"
+            className="font-mono-tech hidden md:inline-flex items-center rounded-full border px-2.5 py-1 text-[10px] font-medium tracking-wide"
+            style={{
+              backgroundColor:
+                theme === 'dark' ? 'rgba(15, 23, 42, 0.9)' : 'rgba(250, 248, 244, 0.9)',
+              borderColor:
+                theme === 'dark' ? 'rgba(148, 163, 184, 0.34)' : 'rgba(125, 94, 46, 0.32)',
+              color: theme === 'dark' ? '#E2E8F0' : '#2E261B',
+            }}
+          >
+            {locale === 'vi'
+              ? theme === 'dark'
+                ? 'Tối OCT'
+                : 'Nắng Zürich'
+              : theme === 'dark'
+              ? 'Darkroom OCT'
+              : 'Zurich Sun'}
+          </span>
+
+          {octCutawayEnabled && (
+            <span
+              className="font-mono-tech inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[10px] font-semibold"
+              style={{
+                backgroundColor: 'rgba(125, 94, 46, 0.92)',
+                borderColor: 'rgba(234, 179, 8, 0.6)',
+                color: '#FAF8F4',
+              }}
+            >
+              OCT SLICE {octSliceMm.toFixed(1)}mm
+            </span>
+          )}
+        </div>
+
+        <div className="hidden sm:flex items-center gap-1.5">
+          <span
+            className="font-mono-tech rounded-full border px-2.5 py-1 text-[10px] font-medium"
+            style={{
+              backgroundColor: 'rgba(15, 23, 42, 0.86)',
+              borderColor: 'rgba(255, 255, 255, 0.16)',
+              color: '#F8FAFC',
+            }}
+          >
+            {locale === 'vi' ? 'Tuần' : 'Week'} {roadmapWeek}/12 · {pulseCount}{' '}
+            {locale === 'vi' ? 'xung' : 'pulses'}
+          </span>
+
+          <span
+            data-testid="stage-fps-pill"
+            className="font-mono-tech rounded-full border px-2.5 py-1 text-[10px] font-semibold"
+            style={{
+              backgroundColor: 'rgba(15, 23, 42, 0.86)',
+              borderColor: 'rgba(255, 255, 255, 0.16)',
+              color: '#E2E8F0',
+            }}
+          >
+            {simPaused ? 'PAUSED' : fpsLabel}
+          </span>
         </div>
       </div>
 
-      {/* Primary 60fps Three.js PBR WebGL Canvas */}
-      <div className="relative h-[340px] sm:h-[430px] lg:h-[480px] w-full">
-        {webglError ? (
-          <div className="flex h-full w-full flex-col items-center justify-center p-6 text-center">
-            <Scan3DIcon className="h-10 w-10 mb-3" style={{ color: 'var(--accent-strong)' }} />
-            <div className="font-serif-display text-2xl font-medium">
-              {locale === 'vi'
-                ? 'Khung Mô Phỏng Laser 3D Swiss Alabaster'
-                : 'Swiss Alabaster 3D Dermal Calibration Stage'}
-            </div>
-            <p className="mt-2 max-w-md text-xs" style={{ color: 'var(--ink-secondary)' }}>
-              {locale === 'vi'
-                ? 'Trình duyệt hiện chưa bật WebGL. Bảng tính quang sinh học Fitzpatrick I–VI & bước sóng laser bên cạnh vẫn hoạt động chính xác 100%.'
-                : 'WebGL context is disabled in this browser. All Fitzpatrick I–VI photobiology & fluence calibration metrics remain fully operational.'}
-            </p>
-          </div>
-        ) : (
-          <div ref={containerRef} className="h-full w-full" />
-        )}
-
-        {/* Projected 3D Clickable Facial Zone Pins (Z1..Z5) */}
-        <div className="pointer-events-none absolute inset-0 overflow-hidden z-10">
-          {FACIAL_TREATMENT_ZONES.map((zone) => {
-            const isActive = zone.id === calibration.zone.id;
-            return (
-              <button
-                key={zone.id}
-                ref={(el) => {
-                  zoneLabelRefs.current[zone.id] = el;
-                }}
-                type="button"
-                data-testid={`bust-pin-${zone.code.toLowerCase()}`}
-                onClick={() => onSelectZone(zone.id)}
-                className="absolute top-0 left-0 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono-tech text-[10px] font-semibold tracking-[0.08em] shadow-sm transition-colors cursor-pointer backdrop-blur-md"
-                style={{
-                  opacity: 0,
-                  backgroundColor: isActive
-                    ? calibration.interlockBlocked
-                      ? 'rgba(155, 58, 46, 0.92)'
-                      : calibration.wavelength.beamHex
-                    : theme === 'dark'
-                    ? 'rgba(28, 24, 21, 0.84)'
-                    : 'rgba(255, 252, 247, 0.88)',
-                  borderColor: isActive
-                    ? 'rgba(255, 255, 255, 0.65)'
-                    : 'var(--border-strong)',
-                  color: isActive ? '#FAF8F4' : 'var(--ink)',
-                }}
-                title={zone.label[locale]}
-              >
-                <span>{zone.code}</span>
-                {isActive && (
-                  <span className="hidden sm:inline max-w-[92px] truncate font-normal opacity-95">
-                    {zone.shortLabel[locale].replace(/^Z\d\s*/, '')}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-
-          {/* Projected Label Above 3D Multi-Layer Skin Slab (Clinical Orbit) */}
+      {/* Hover-Only Precision Callout Pin */}
+      <div className="pointer-events-none absolute inset-0 overflow-hidden">
+        {calloutPins.slice(0, 1).map((pin) => (
           <div
-            ref={slabHeaderRef}
-            className="absolute top-0 left-0 rounded-full border px-2.5 py-0.5 backdrop-blur-md font-mono-tech text-[9.5px] uppercase tracking-[0.14em] whitespace-nowrap transition-opacity"
+            key={pin.id}
+            className="absolute rounded-xl border px-2.5 py-1.5 shadow-lg"
             style={{
-              opacity: 0,
-              backgroundColor: theme === 'dark' ? 'rgba(24, 22, 20, 0.84)' : 'rgba(255, 252, 247, 0.86)',
-              borderColor: 'var(--border-strong)',
-              color: 'var(--accent-strong)',
+              transform: `translate3d(${Math.round(pin.cardX)}px, ${Math.round(pin.cardY)}px, 0)`,
+              width: `${pin.widthPx}px`,
+              backgroundColor: 'rgba(15, 23, 42, 0.9)',
+              borderColor: 'rgba(214, 178, 103, 0.65)',
+              color: '#F8FAFC',
             }}
           >
-            {locale === 'vi' ? 'MÔ PHỎNG 3 TẦNG DA · 2.6mm' : '3D SKIN STRATA · 0–2.6mm'}
-          </div>
-
-          {/* Projected Anatomical Strata Callouts (Dermal Depth X-Ray Mode) */}
-          {SKIN_STRATA.map((stratum) => (
-            <div
-              key={stratum.id}
-              ref={(el) => {
-                strataLabelRefs.current[stratum.id] = el;
-              }}
-              className="absolute top-0 left-0 rounded-xl border px-2.5 py-1.5 backdrop-blur-md shadow-sm transition-opacity max-w-[190px]"
-              style={{
-                opacity: 0,
-                backgroundColor:
-                  theme === 'dark' ? 'rgba(22, 20, 18, 0.88)' : 'rgba(255, 253, 249, 0.9)',
-                borderColor:
-                  calibration.targetStratum === stratum.id
-                    ? calibration.wavelength.beamHex
-                    : 'var(--border-strong)',
-              }}
-            >
-              <div className="flex items-center gap-1.5">
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="font-mono-tech text-[10px] font-bold tracking-wide truncate">
+                {pin.title}
+              </span>
+              {pin.badge && (
                 <span
-                  className="h-2 w-2 rounded-full shrink-0"
-                  style={{
-                    backgroundColor:
-                      stratum.id === 'epidermis'
-                        ? calibration.epidermalMelaninHex
-                        : stratum.tintHex,
-                    border: '1px solid rgba(27,24,21,0.2)',
-                  }}
-                />
-                <span className="font-mono-tech text-[9.5px] font-semibold uppercase tracking-[0.1em] truncate">
-                  {stratum.label[locale]}
+                  className="font-mono-tech rounded px-1 py-0.5 text-[9px] font-semibold"
+                  style={{ backgroundColor: 'rgba(214, 178, 103, 0.22)', color: '#FDE68A' }}
+                >
+                  {pin.badge}
                 </span>
+              )}
+            </div>
+            {pin.subtitle && (
+              <div className="font-mono-tech text-[9.5px] opacity-80 truncate mt-0.5">
+                {pin.subtitle}
               </div>
-              <div
-                className="font-mono-tech text-[9px] mt-0.5"
-                style={{ color: 'var(--ink-muted)' }}
-              >
-                {stratum.minDepthMm.toFixed(2)}–{stratum.maxDepthMm.toFixed(2)} mm
-              </div>
-            </div>
-          ))}
-
-          {/* Projected Live Beam Penetration Depth Ruler Callout (X-Ray Mode) */}
-          <div
-            ref={beamDepthTagRef}
-            className="absolute top-0 left-0 rounded-xl border px-2.5 py-1.5 backdrop-blur-md shadow-md transition-opacity whitespace-nowrap"
-            style={{
-              opacity: 0,
-              backgroundColor: calibration.interlockBlocked
-                ? 'rgba(155, 58, 46, 0.94)'
-                : calibration.wavelength.beamHex,
-              borderColor: 'rgba(255, 255, 255, 0.55)',
-              color: '#FAF8F4',
-            }}
-          >
-            <div className="font-mono-tech text-[9px] uppercase tracking-[0.14em] opacity-85">
-              {locale === 'vi' ? 'ĐỘ SÂU TIA LASER' : 'BEAM PENETRATION'}
-            </div>
-            <div className="font-mono-tech text-xs font-bold">
-              {calibration.penetrationDepthMm.toFixed(2)} mm · {calibration.peakDermalTempC}°C
-            </div>
+            )}
           </div>
-        </div>
+        ))}
+      </div>
 
-        {/* Bottom-Left Subtle Interactive Hint & Cryogen Indicator inside Stage Corner */}
-        <div className="pointer-events-none absolute bottom-2.5 left-3 right-3 z-20 flex flex-wrap items-center justify-between gap-2">
-          <div
-            className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 backdrop-blur-md font-mono-tech text-[9.5px] tracking-[0.1em] uppercase"
-            style={{
-              backgroundColor: theme === 'dark' ? 'rgba(24, 22, 20, 0.78)' : 'rgba(255, 253, 250, 0.82)',
-              borderColor: 'var(--border)',
-              color: 'var(--ink-muted)',
-            }}
-          >
-            <span>
-              {cameraMode === 'dermal-xray'
-                ? locale === 'vi'
-                  ? '5×5 CỘT VI NHIỆT PHÂN ĐOẠN · FITZPATRICK ' + calibration.fitzpatrickRoman
-                  : '5×5 FRACTIONAL COLUMNS · FITZPATRICK ' + calibration.fitzpatrickRoman
-                : locale === 'vi'
-                ? 'CHẠM VÙNG Z1–Z5 HOẶC KÉO XOAY 3D'
-                : 'CLICK Z1–Z5 ON BUST OR DRAG TO ORBIT'}
-            </span>
-          </div>
-
-          <div
-            className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 backdrop-blur-md font-mono-tech text-[9.5px] font-semibold tracking-[0.1em] uppercase"
-            style={{
-              backgroundColor: calibration.cryogenOn
-                ? 'rgba(14, 116, 144, 0.14)'
-                : theme === 'dark'
-                ? 'rgba(24, 22, 20, 0.78)'
-                : 'rgba(255, 253, 250, 0.82)',
-              borderColor: calibration.cryogenOn
-                ? 'rgba(14, 116, 144, 0.38)'
-                : 'var(--border)',
-              color: calibration.cryogenOn ? '#0E7490' : 'var(--ink-muted)',
-            }}
-          >
-            <CryoSnowflakeIcon className="h-3 w-3 shrink-0" />
-            <span>
-              {calibration.cryogenOn
-                ? 'CRYOGEN DCD -18°C ON'
-                : locale === 'vi'
-                ? 'CRYOGEN TẮT (0°C)'
-                : 'CRYOGEN OFF (0°C)'}
-            </span>
-          </div>
+      {/* Bottom-Left Histological Stratum Readout Chip */}
+      <div className="pointer-events-none absolute bottom-3 left-3 flex items-center gap-2">
+        <div
+          className="font-mono-tech rounded-lg border px-2.5 py-1 text-[10px]"
+          style={{
+            backgroundColor: 'rgba(15, 23, 42, 0.86)',
+            borderColor: 'rgba(255, 255, 255, 0.16)',
+            color: '#F8FAFC',
+          }}
+        >
+          <span className="opacity-70">{locale === 'vi' ? 'Tầng đang chọn:' : 'Active Stratum:'}</span>{' '}
+          <strong style={{ color: '#FDE68A' }}>{activeStratumSpec.label[locale]}</strong>{' '}
+          <span className="opacity-70">
+            ({activeStratumSpec.minDepthMm.toFixed(2)}–{activeStratumSpec.maxDepthMm.toFixed(2)}mm)
+          </span>
         </div>
       </div>
     </div>

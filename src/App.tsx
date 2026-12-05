@@ -3,8 +3,8 @@ import { Footer } from './components/Footer';
 import { Header } from './components/Header';
 import { HeroSection } from './components/HeroSection';
 import { StudioShortcutLegend } from './components/StudioShortcutLegend';
-import { TreatmentCatalog } from './components/TreatmentCatalog';
 import { DOCTORS, TREATMENTS } from './data/clinicalData';
+import { resolveApiMode } from './engines/apiClient';
 import {
   STUDIO_EVENTS,
   shouldIgnoreKeyboardEvent,
@@ -35,44 +35,9 @@ import type {
   VaultAppointment,
 } from './types/clinical';
 
-// Code-split below-the-fold clinical modules & print dossier for lean initial entry chunk
-const TreatmentRoadmapStudio = lazy(() => import('./components/TreatmentRoadmapStudio'));
-const UvProtectionLab = lazy(() => import('./components/UvProtectionLab'));
-const BeforeAfterComparator = lazy(() =>
-  import('./components/BeforeAfterComparator').then((m) => ({
-    default: m.BeforeAfterComparator,
-  }))
-);
-const DiagnosticQuiz = lazy(() =>
-  import('./components/DiagnosticQuiz').then((m) => ({
-    default: m.DiagnosticQuiz,
-  }))
-);
-const TreatmentBundleEstimator = lazy(() =>
-  import('./components/TreatmentBundleEstimator').then((m) => ({
-    default: m.TreatmentBundleEstimator,
-  }))
-);
-const BookingSection = lazy(() =>
-  import('./components/BookingSection').then((m) => ({
-    default: m.BookingSection,
-  }))
-);
-const PatientVaultSection = lazy(() =>
-  import('./components/PatientVaultSection').then((m) => ({
-    default: m.PatientVaultSection,
-  }))
-);
-const TechnologyAndReviews = lazy(() =>
-  import('./components/TechnologyAndReviews').then((m) => ({
-    default: m.TechnologyAndReviews,
-  }))
-);
-const PrintableClinicalPlan = lazy(() =>
-  import('./components/PrintableClinicalPlan').then((m) => ({
-    default: m.PrintableClinicalPlan,
-  }))
-);
+// Single consolidated lazy chunk for ALL below-the-fold clinical modules & A4 print dossier
+// (prevents 15+ simultaneous dynamic module GET bursts at T=0 while keeping entry JS <= 55 kB).
+const ClinicalBelowFoldSuite = lazy(() => import('./components/ClinicalBelowFoldSuite'));
 
 function SectionSkeleton({ id }: { id: string }) {
   return (
@@ -91,22 +56,6 @@ function SectionSkeleton({ id }: { id: string }) {
           className="mt-4 h-10 max-w-xl rounded-2xl animate-pulse"
           style={{ backgroundColor: 'var(--surface-muted)' }}
         />
-        <div className="mt-8 grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <div
-            className="lg:col-span-7 h-72 rounded-3xl border animate-pulse"
-            style={{
-              backgroundColor: 'var(--surface)',
-              borderColor: 'var(--border)',
-            }}
-          />
-          <div
-            className="lg:col-span-5 h-72 rounded-3xl border animate-pulse"
-            style={{
-              backgroundColor: 'var(--surface)',
-              borderColor: 'var(--border)',
-            }}
-          />
-        </div>
       </div>
     </section>
   );
@@ -150,6 +99,13 @@ export function App() {
   const [activePassCode, setActivePassCode] = useState<string | null>(null);
   const [printTargetCode, setPrintTargetCode] = useState<string | null>(null);
   const [shortcutLegendOpen, setShortcutLegendOpen] = useState<boolean>(false);
+  const [belowFoldReady, setBelowFoldReady] = useState<boolean>(false);
+
+  // Stagger the single below-the-fold chunk slightly after initial 3D hero stage mount
+  useEffect(() => {
+    const timer = window.setTimeout(() => setBelowFoldReady(true), 240);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -181,7 +137,7 @@ export function App() {
     saveVaultAppointments(vaultAppointments);
   }, [vaultAppointments]);
 
-  // Wave 9 VIP Pro Studio Global Keyboard Shortcuts
+  // Wave 9+11 Studio Global Keyboard Shortcuts
   useEffect(() => {
     const sectionHotkeys: Record<string, string> = {
       '1': 'hero',
@@ -213,6 +169,7 @@ export function App() {
       const mappedSection = sectionHotkeys[e.key];
       if (mappedSection) {
         e.preventDefault();
+        setBelowFoldReady(true);
         const el = document.getElementById(mappedSection);
         el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
         return;
@@ -267,9 +224,14 @@ export function App() {
   );
 
   const scrollToSection = (sectionId: string) => {
+    setBelowFoldReady(true);
     const el = document.getElementById(sectionId);
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } else {
+      window.setTimeout(() => {
+        document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 120);
     }
   };
 
@@ -397,6 +359,7 @@ export function App() {
   };
 
   const triggerA4Print = (appointment: VaultAppointment | null) => {
+    setBelowFoldReady(true);
     setPrintTargetCode(appointment ? appointment.bookingCode : null);
     setTimeout(() => {
       try {
@@ -404,8 +367,10 @@ export function App() {
       } catch {
         // ignore in headless test environments
       }
-    }, 80);
+    }, 120);
   };
+
+  const apiMode = useMemo(() => resolveApiMode(), []);
 
   return (
     <>
@@ -414,6 +379,7 @@ export function App() {
           locale={locale}
           currency={currency}
           theme={theme}
+          apiMode={apiMode}
           selectedCount={selectedTreatmentIds.length}
           vaultCount={activeVaultCount}
           onToggleLocale={() => setLocale((prev) => (prev === 'vi' ? 'en' : 'vi'))}
@@ -430,9 +396,14 @@ export function App() {
         <main className="flex-1">
           <HeroSection
             locale={locale}
+            currency={currency}
             theme={theme}
+            onToggleTheme={() =>
+              setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))
+            }
             onBookNow={() => scrollToSection('booking')}
             onStartDiagnostic={() => scrollToSection('roadmap')}
+            onPrintPlan={() => triggerA4Print(null)}
             onLockSuiteSlot={(treatmentId, doctorId) => {
               setSelectedTreatmentIds((prev) =>
                 prev.includes(treatmentId) ? prev : [treatmentId, ...prev]
@@ -443,104 +414,41 @@ export function App() {
             }}
           />
 
-          <TreatmentCatalog
-            locale={locale}
-            currency={currency}
-            selectedTreatmentIds={selectedTreatmentIds}
-            onSelectForBooking={handleSelectTreatmentForBooking}
-            onToggleComboTreatment={handleToggleComboTreatment}
-            onProceedToBooking={() => scrollToSection('bundle-estimator')}
-          />
-
-          <Suspense fallback={<SectionSkeleton id="roadmap" />}>
-            <TreatmentRoadmapStudio
-              locale={locale}
-              currency={currency}
-              onApplyToBooking={(plan, paymentOption) =>
-                applyRoadmapProtocol(plan, paymentOption, 'booking')
-              }
-              onApplyToQuote={(plan, paymentOption) =>
-                applyRoadmapProtocol(plan, paymentOption, 'bundle-estimator')
-              }
-            />
-          </Suspense>
-
-          <Suspense fallback={<SectionSkeleton id="uv-protection-lab" />}>
-            <UvProtectionLab locale={locale} currency={currency} />
-          </Suspense>
-
-          <Suspense fallback={<SectionSkeleton id="results" />}>
-            <BeforeAfterComparator
-              locale={locale}
-              onBookCaseTreatment={handleSelectTreatmentForBooking}
-            />
-          </Suspense>
-
-          <Suspense fallback={<SectionSkeleton id="diagnostic" />}>
-            <DiagnosticQuiz
-              locale={locale}
-              currency={currency}
-              onApplyRecommendation={handleApplyRecommendation}
-            />
-          </Suspense>
-
-          <Suspense fallback={<SectionSkeleton id="bundle-estimator" />}>
-            <TreatmentBundleEstimator
-              locale={locale}
-              currency={currency}
-              selectedTreatmentIds={selectedTreatmentIds}
-              sessionMap={sessionMap}
-              installmentMonths={installmentMonths}
-              onToggleTreatment={handleToggleComboTreatment}
-              onChangeSessions={handleChangeSessions}
-              onApplyPresetBundle={handleApplyPresetBundle}
-              onChangeInstallmentMonths={setInstallmentMonths}
-              onProceedToBooking={() => scrollToSection('booking')}
-              onPrintTreatmentPlan={() => triggerA4Print(null)}
-            />
-          </Suspense>
-
-          <Suspense fallback={<SectionSkeleton id="booking" />}>
-            <BookingSection
-              locale={locale}
-              currency={currency}
-              selectedTreatmentIds={selectedTreatmentIds}
-              sessionMap={sessionMap}
-              selectedDoctorId={selectedDoctorId}
-              memberComboOptIn={memberComboOptIn}
-              installmentMonths={installmentMonths}
-              bookedRecords={bookedRecords}
-              confirmedAppointment={activePassAppointment}
-              onChangeDoctor={setSelectedDoctorId}
-              onToggleTreatment={handleToggleComboTreatment}
-              onToggleMemberCombo={setMemberComboOptIn}
-              onChangeInstallmentMonths={setInstallmentMonths}
-              onBookingConfirmed={handleBookingConfirmed}
-              onMarkDepositPaid={(code) => handleUpdateStatus(code, 'deposit_paid')}
-              onPrintAppointment={(appt) => triggerA4Print(appt)}
-              onOpenVault={() => scrollToSection('vault')}
-              onResetBooking={() => setActivePassCode(null)}
-            />
-          </Suspense>
-
-          <Suspense fallback={<SectionSkeleton id="vault" />}>
-            <PatientVaultSection
-              locale={locale}
-              currency={currency}
-              appointments={vaultAppointments}
-              activePassCode={activePassCode}
-              onOpenVipPass={handleOpenVipPassFromVault}
-              onUpdateStatus={handleUpdateStatus}
-              onReschedule={handleReschedule}
-              onCancelAppointment={handleCancelAppointment}
-              onPrintAppointment={(appt) => triggerA4Print(appt)}
-              onGoToBooking={() => scrollToSection('booking')}
-            />
-          </Suspense>
-
-          <Suspense fallback={<SectionSkeleton id="technology" />}>
-            <TechnologyAndReviews locale={locale} />
-          </Suspense>
+          {belowFoldReady && (
+            <Suspense fallback={<SectionSkeleton id="treatments" />}>
+              <ClinicalBelowFoldSuite
+                locale={locale}
+                currency={currency}
+                selectedTreatmentIds={selectedTreatmentIds}
+                sessionMap={sessionMap}
+                selectedDoctorId={selectedDoctorId}
+                memberComboOptIn={memberComboOptIn}
+                installmentMonths={installmentMonths}
+                bookedRecords={bookedRecords}
+                vaultAppointments={vaultAppointments}
+                activePassCode={activePassCode}
+                activePassAppointment={activePassAppointment}
+                printAppointment={printAppointment}
+                onSelectForBooking={handleSelectTreatmentForBooking}
+                onToggleComboTreatment={handleToggleComboTreatment}
+                onChangeSessions={handleChangeSessions}
+                onApplyPresetBundle={handleApplyPresetBundle}
+                onChangeInstallmentMonths={setInstallmentMonths}
+                onApplyRecommendation={handleApplyRecommendation}
+                onApplyRoadmap={applyRoadmapProtocol}
+                onChangeDoctor={setSelectedDoctorId}
+                onToggleMemberCombo={setMemberComboOptIn}
+                onBookingConfirmed={handleBookingConfirmed}
+                onUpdateStatus={handleUpdateStatus}
+                onReschedule={handleReschedule}
+                onCancelAppointment={handleCancelAppointment}
+                onOpenVipPass={handleOpenVipPassFromVault}
+                onPrintPlan={triggerA4Print}
+                onNavigate={scrollToSection}
+                onResetBooking={() => setActivePassCode(null)}
+              />
+            </Suspense>
+          )}
         </main>
 
         <Footer locale={locale} />
@@ -551,19 +459,6 @@ export function App() {
         locale={locale}
         onClose={() => setShortcutLegendOpen(false)}
       />
-
-      {/* Formal Printable A4 Clinical Treatment Plan & VIP Pass (@media print) */}
-      <Suspense fallback={null}>
-        <PrintableClinicalPlan
-          locale={locale}
-          currency={currency}
-          appointment={printAppointment}
-          draftTreatmentIds={selectedTreatmentIds}
-          draftSessionMap={sessionMap}
-          draftDoctorId={selectedDoctorId}
-          draftInstallmentMonths={installmentMonths}
-        />
-      </Suspense>
     </>
   );
 }

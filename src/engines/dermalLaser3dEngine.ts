@@ -1,4 +1,9 @@
 import type { FitzpatrickType, LocalizedText } from '../types/clinical';
+import {
+  ARRHENIUS_EPIDERMAL_SAFETY_LIMIT,
+  computeArrheniusThermalDamage,
+  computeDiffusionOpticalPoint,
+} from './photobiologyPhysics';
 
 export type Vec3 = readonly [number, number, number];
 
@@ -17,7 +22,18 @@ export type ErythemaRiskStatus = 'SAFE' | 'CAUTION' | 'THERMAL GUARD BLOCK';
 
 export type SkinStratumId = 'epidermis' | 'papillary-dermis' | 'reticular-collagen';
 
-export type CameraMode3D = 'clinical-orbit' | 'dermal-xray' | 'side-profile';
+export type HistologicalStratumId =
+  | 'stratum-corneum'
+  | 'epidermis'
+  | 'papillary-dermis'
+  | 'reticular-collagen'
+  | 'subcutis';
+
+export type CameraMode3D =
+  | 'clinical-orbit'
+  | 'dermal-xray'
+  | 'side-profile'
+  | 'collagen-xray';
 
 export interface LaserWavelengthProfile {
   wavelengthNm: LaserWavelengthNm;
@@ -81,10 +97,14 @@ export interface LaserCalibrationResult {
   recommendedSafeFluenceJcm2: number;
   recommendedSafeWavelengthNm: LaserWavelengthNm;
   penetrationDepthMm: number;
+  diffusionDepthMm: number;
   targetStratum: SkinStratumId;
   peakEpidermalTempC: number;
   peakDermalTempC: number;
   cryogenCoolingDropC: number;
+  cryogenProtectionMarginC: number;
+  arrheniusOmegaEpi: number;
+  arrheniusInterlockBlocked: boolean;
   collagenRemodelingIndex: number;
   erythemaRisk: ErythemaRiskStatus;
   interlockBlocked: boolean;
@@ -93,6 +113,64 @@ export interface LaserCalibrationResult {
   epidermalMelaninHex: string;
   calibrationCode: string;
 }
+
+export interface HistologicalStratumSpec {
+  readonly id: HistologicalStratumId;
+  readonly label: LocalizedText;
+  readonly sublabel: LocalizedText;
+  readonly minDepthMm: number;
+  readonly maxDepthMm: number;
+  readonly colorHex: string;
+  readonly recommendedWavelengthNm: LaserWavelengthNm;
+}
+
+export const HISTOLOGICAL_STRATA_42MM: readonly HistologicalStratumSpec[] = [
+  {
+    id: 'stratum-corneum',
+    label: { vi: 'Lớp Sừng (Stratum Corneum)', en: 'Stratum Corneum' },
+    sublabel: { vi: '0.00 – 0.12 mm · Hàng Rào Lipid Bảo Vệ', en: '0.00–0.12 mm · Lipid Barrier' },
+    minDepthMm: 0.0,
+    maxDepthMm: 0.12,
+    colorHex: '#EED6C4',
+    recommendedWavelengthNm: 532,
+  },
+  {
+    id: 'epidermis',
+    label: { vi: 'Biểu Bì & Melanosomes', en: 'Epidermis & Melanosomes' },
+    sublabel: { vi: '0.12 – 0.32 mm · Màng Đáy Sắc Tố DEJ', en: '0.12–0.32 mm · Basal Melanosomes' },
+    minDepthMm: 0.12,
+    maxDepthMm: 0.32,
+    colorHex: '#D8A986',
+    recommendedWavelengthNm: 532,
+  },
+  {
+    id: 'papillary-dermis',
+    label: { vi: 'Trung Bì Nhú & Vi Mao Mạch', en: 'Papillary Capillaries' },
+    sublabel: { vi: '0.32 – 1.10 mm · Mạng Mao Mạch & Melasma', en: '0.32–1.10 mm · Micro-Capillary Loops' },
+    minDepthMm: 0.32,
+    maxDepthMm: 1.1,
+    colorHex: '#D66B6B',
+    recommendedWavelengthNm: 755,
+  },
+  {
+    id: 'reticular-collagen',
+    label: { vi: 'Trung Bì Sâu Collagen I/III', en: 'Reticular Collagen I/III' },
+    sublabel: { vi: '1.10 – 3.20 mm · Mạng Sợi Xoắn Collagen', en: '1.10–3.20 mm · Helical Collagen Matrix' },
+    minDepthMm: 1.1,
+    maxDepthMm: 3.2,
+    colorHex: '#D8B78E',
+    recommendedWavelengthNm: 1064,
+  },
+  {
+    id: 'subcutis',
+    label: { vi: 'Mô Dưới Da (Subcutis)', en: 'Subcutis Adipose Layer' },
+    sublabel: { vi: '3.20 – 4.20 mm · Tiểu Thùy Mỡ Đệm', en: '3.20–4.20 mm · Adipose Lobule Matrix' },
+    minDepthMm: 3.2,
+    maxDepthMm: 4.2,
+    colorHex: '#DFBE70',
+    recommendedWavelengthNm: 1064,
+  },
+] as const;
 
 export interface FractionalMicroColumn {
   index: number;
@@ -671,11 +749,19 @@ export function computeLaserCalibration(
   );
   const targetStratum = resolveSkinStratum(penetrationDepthMm);
 
+  // Closed-form Jacques diffusion penetration depth delta(lambda, F)
+  const opticalPoint = computeDiffusionOpticalPoint(wavelengthNm, safeFitz);
+  const diffusionDepthMm = opticalPoint.diffusionPenetrationDepthMm;
+
   // Epidermal thermal rise (°C): governed by melanin density * wavelength affinity * fluence
   const melaninDensity = FITZPATRICK_MELANIN_DENSITY[safeFitz];
   const normalizedEnergy = safeFluence / wavelength.baseMaxFluenceJcm2;
   const epidermalHeatingDeltaC =
     normalizedEnergy * wavelength.melaninAffinity * melaninDensity * 22.8;
+  const dryEpidermalTempC = roundTo(
+    clamp(BASELINE_EPIDERMAL_TEMP_C + epidermalHeatingDeltaC, 15.5, 86.0),
+    1
+  );
   const peakEpidermalTempC = roundTo(
     clamp(
       BASELINE_EPIDERMAL_TEMP_C + epidermalHeatingDeltaC + cryogenCoolingDropC,
@@ -684,6 +770,14 @@ export function computeLaserCalibration(
     ),
     1
   );
+  const cryogenProtectionMarginC = cryogenOn
+    ? roundTo(Math.max(0, dryEpidermalTempC - peakEpidermalTempC), 1)
+    : 0;
+
+  // Closed-form Moritz-Henriques Arrhenius thermal damage integral Omega_epi
+  const arrhenius = computeArrheniusThermalDamage(peakEpidermalTempC);
+  const arrheniusOmegaEpi = arrhenius.omega;
+  const arrheniusInterlockBlocked = arrheniusOmegaEpi >= ARRHENIUS_EPIDERMAL_SAFETY_LIMIT;
 
   // Dermal peak temp (°C): deep optical heating at collagen target; cryogen stays superficial (-2.2°C bleed)
   const dermalBleedC = cryogenOn ? -2.2 : 0;
@@ -695,9 +789,10 @@ export function computeLaserCalibration(
     1
   );
 
-  // Evaluate Thermal Guard Interlock thresholds
+  // Evaluate Thermal Guard Interlock thresholds (including Arrhenius Omega_epi >= 0.53)
   const exceedsFluenceCeiling = safeFluence > safeFluenceCeilingJcm2;
-  const exceedsEpidermalThermalLimit = peakEpidermalTempC >= 52.0;
+  const exceedsEpidermalThermalLimit =
+    peakEpidermalTempC >= 52.0 || arrheniusInterlockBlocked;
   const exceedsDermalThermalLimit = peakDermalTempC >= 72.0;
   const interlockBlocked =
     exceedsFluenceCeiling || exceedsEpidermalThermalLimit || exceedsDermalThermalLimit;
@@ -803,10 +898,14 @@ export function computeLaserCalibration(
     recommendedSafeFluenceJcm2,
     recommendedSafeWavelengthNm,
     penetrationDepthMm,
+    diffusionDepthMm,
     targetStratum,
     peakEpidermalTempC,
     peakDermalTempC,
     cryogenCoolingDropC,
+    cryogenProtectionMarginC,
+    arrheniusOmegaEpi,
+    arrheniusInterlockBlocked,
     collagenRemodelingIndex,
     erythemaRisk,
     interlockBlocked,

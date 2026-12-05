@@ -1,0 +1,98 @@
+{
+  "schemaVersion": "1.0.0",
+  "system": "lumina-medspa",
+  "constants": {
+    "arrheniusA": 3.1e98,
+    "arrheniusEa": 628000.0,
+    "gasConstantR": 8.314462618,
+    "arrheniusDwellSec": 1.0,
+    "arrheniusSafetyLimit": 0.53,
+    "cryogenMinProtectionMarginC": 12.0,
+    "darkPhototypeSafetyCeiling": 0.45
+  },
+  "diffusionDepthVectors": [
+    {
+      "id": "fitz1-monotonic",
+      "fitzpatrick": 1,
+      "wavelength532": { "muA": 0.21205, "muSPrime": 4.00279, "deltaMm": 0.6107 },
+      "wavelength755": { "muA": 0.06135, "muSPrime": 2.03926, "deltaMm": 1.6083 },
+      "wavelength1064": { "muA": 0.04397, "muSPrime": 1.19421, "deltaMm": 2.4745 }
+    },
+    {
+      "id": "fitz3-monotonic",
+      "fitzpatrick": 3,
+      "wavelength532": { "muA": 0.4286, "muSPrime": 4.00279, "deltaMm": 0.4189 },
+      "wavelength755": { "muA": 0.12884, "muSPrime": 2.03926, "deltaMm": 1.0924 },
+      "wavelength1064": { "muA": 0.0655, "muSPrime": 1.19421, "deltaMm": 2.0099 }
+    },
+    {
+      "id": "fitz6-monotonic",
+      "fitzpatrick": 6,
+      "wavelength532": { "muA": 1.53451, "muSPrime": 4.00279, "deltaMm": 0.1981 },
+      "wavelength755": { "muA": 0.47355, "muSPrime": 2.03926, "deltaMm": 0.5293 },
+      "wavelength1064": { "muA": 0.17547, "muSPrime": 1.19421, "deltaMm": 1.1777 }
+    }
+  ],
+  "arrheniusVectors": [
+    { "id": "baseline-33.5C", "temperatureC": 33.5, "dwellSec": 1.0, "expectedOmega": 3.31267e-9, "expectedBlocked": false },
+    { "id": "safe-44.0C", "temperatureC": 44.0, "dwellSec": 1.0, "expectedOmega": 0.0000115269, "expectedBlocked": false },
+    { "id": "caution-52.0C", "temperatureC": 52.0, "dwellSec": 1.0, "expectedOmega": 0.00404108, "expectedBlocked": false },
+    { "id": "subthreshold-58.5C", "temperatureC": 58.5, "dwellSec": 1.0, "expectedOmega": 0.383476, "expectedBlocked": false },
+    { "id": "necrosis-onset-59.5C", "temperatureC": 59.5, "dwellSec": 1.0, "expectedOmega": 0.760449, "expectedBlocked": true },
+    { "id": "severe-burn-65.0C", "temperatureC": 65.0, "dwellSec": 1.0, "expectedOmega": 30.5467, "expectedBlocked": true }
+  ],
+  "calibrationInterlockVectors": [
+    {
+      "id": "fitz3-755-cryo-safe",
+      "zoneId": "z3-malar-cheek",
+      "fitzpatrick": 3,
+      "wavelengthNm": 755,
+      "fluenceJcm2": 3.8,
+      "cryogenOn": true,
+      "expectedDryEpidermalTempC": 48.8,
+      "expectedEpidermalTempC": 30.8,
+      "expectedCryogenMarginC": 18.0,
+      "expectedInterlockBlocked": false,
+      "expectedArrheniusBlocked": false
+    },
+    {
+      "id": "fitz4-755-dry-arrhenius-block",
+      "zoneId": "z3-malar-cheek",
+      "fitzpatrick": 4,
+      "wavelengthNm": 755,
+      "fluenceJcm2": 6.4,
+      "cryogenOn": false,
+      "expectedDryEpidermalTempC": 72.5,
+      "expectedEpidermalTempC": 72.5,
+      "expectedCryogenMarginC": 0.0,
+      "expectedInterlockBlocked": true,
+      "expectedArrheniusBlocked": true
+    },
+    {
+      "id": "fitz5-532-dry-arrhenius-block",
+      "zoneId": "z3-malar-cheek",
+      "fitzpatrick": 5,
+      "wavelengthNm": 532,
+      "fluenceJcm2": 3.8,
+      "cryogenOn": false,
+      "expectedDryEpidermalTempC": 86.0,
+      "expectedEpidermalTempC": 86.0,
+      "expectedCryogenMarginC": 0.0,
+      "expectedInterlockBlocked": true,
+      "expectedArrheniusBlocked": true
+    },
+    {
+      "id": "fitz6-1064-cryo-safe-melanin-sparing",
+      "zoneId": "z5-jawline-contour",
+      "fitzpatrick": 6,
+      "wavelengthNm": 1064,
+      "fluenceJcm2": 6.0,
+      "cryogenOn": true,
+      "expectedDryEpidermalTempC": 42.3,
+      "expectedEpidermalTempC": 24.3,
+      "expectedCryogenMarginC": 18.0,
+      "expectedInterlockBlocked": false,
+      "expectedArrheniusBlocked": false
+    }
+  ]
+}
