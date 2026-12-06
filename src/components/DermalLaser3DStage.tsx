@@ -1506,6 +1506,7 @@ export function DermalLaser3DStage({
       canvas.setPointerCapture?.(ev.pointerId);
     };
 
+    let lastHoverRaycastMs = 0;
     const handlePointerMove = (ev: PointerEvent) => {
       if (orbit.dragging) {
         const dx = ev.clientX - orbit.lastClientX;
@@ -1518,6 +1519,9 @@ export function DermalLaser3DStage({
         orbit.targetYaw -= dx * 0.0065;
         orbit.targetPitch = Math.max(-0.08, Math.min(1.12, orbit.targetPitch + dy * 0.0055));
       } else {
+        const _nowH = performance.now();
+        if (_nowH - lastHoverRaycastMs < 45) return;
+        lastHoverRaycastMs = _nowH;
         const hit = raycastAtClient(ev.clientX, ev.clientY);
         canvas.style.cursor = hit ? 'pointer' : 'grab';
         if (hit !== stateRef.current.hoveredStratum) {
@@ -1546,7 +1550,7 @@ export function DermalLaser3DStage({
     };
 
     canvas.addEventListener('pointerdown', handlePointerDown);
-    canvas.addEventListener('pointermove', handlePointerMove);
+    canvas.addEventListener('pointermove', handlePointerMove, { passive: true });
     canvas.addEventListener('pointerup', handlePointerUp);
     canvas.addEventListener('pointercancel', handlePointerUp);
     canvas.addEventListener('wheel', handleWheel, { passive: false });
