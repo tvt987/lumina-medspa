@@ -9,6 +9,16 @@ import {
   type LaserCalibrationResult,
 } from '../engines/dermalLaser3dEngine';
 import {
+  MEDSPA_ACTIVITY_PHASES,
+  advanceMedspaDirector,
+  createMedspaDirectorState,
+  getActivityPhaseSpec,
+  selectMedspaActivityPhase,
+  toggleMedspaAutoCycle,
+  type MedspaActivityPhaseId,
+  type MedspaDirectorState,
+} from '../engines/medspaActivityDirector';
+import {
   STUDIO_EVENTS,
   createFpsTelemetryTracker,
   resolveMotionScale,
@@ -25,6 +35,7 @@ import {
   createDermalMicroReliefPbr,
   createItalianTravertinePbr,
   createLaserBeamVolumetricMaterial,
+  createLivingMedspaActors,
   createOpticalBreadboardPbr,
   createSectionCutawayMaterial,
   createSubsurfaceDermalMaterial,
@@ -34,7 +45,7 @@ import {
   type ProjectedCalloutPin,
 } from '../graphics';
 import type { Locale, Theme } from '../types/clinical';
-import { AlertTriangleIcon, ShieldCheckIcon } from './Icons';
+import { AlertTriangleIcon, RefreshClockIcon, ShieldCheckIcon } from './Icons';
 
 export interface DermalLaser3DStageProps {
   locale: Locale;
@@ -80,10 +91,10 @@ const CAMERA_PRESETS: Readonly<
   >
 > = {
   'clinical-orbit': {
-    yaw: 0.34,
-    pitch: 0.24,
-    radius: 7.55,
-    target: [-0.04, 0.42, -0.16],
+    yaw: 0.16,
+    pitch: 0.19,
+    radius: 8.6,
+    target: [0.36, 0.24, -0.06],
   },
   'dermal-xray': {
     yaw: 0.24,
@@ -303,11 +314,11 @@ function buildLaserHandpieceLatheGeometry(): THREE.LatheGeometry {
   return new THREE.LatheGeometry(profile, 28);
 }
 
-/** Builds a chamfered Jura-limestone console plinth slab. */
+/** Builds a chamfered sunlit alabaster consultation pedestal slab (clear side bays for Dr. Linh & diagnostic stand). */
 function buildConsolePlinthGeometry(): THREE.ExtrudeGeometry {
-  const w = 4.65;
-  const d = 2.65;
-  const r = 0.24;
+  const w = 1.92;
+  const d = 1.68;
+  const r = 0.2;
   const shape = new THREE.Shape();
   shape.moveTo(-w + r, -d);
   shape.lineTo(w - r, -d);
@@ -386,6 +397,24 @@ export function DermalLaser3DStage({
   const [simPaused, setSimPaused] = useState<boolean>(false);
   const [hoveredStratum, setHoveredStratum] = useState<HistologicalStratumId | null>(null);
   const [calloutPins, setCalloutPins] = useState<ProjectedCalloutPin[]>([]);
+  const [activePhaseId, setActivePhaseId] = useState<MedspaActivityPhaseId>('skin-mapping');
+  const [autoCycle, setAutoCycle] = useState<boolean>(true);
+  const directorRef = useRef<MedspaDirectorState>(createMedspaDirectorState('skin-mapping', true));
+
+  const handleSelectPhase = (phaseId: MedspaActivityPhaseId) => {
+    const next = selectMedspaActivityPhase(directorRef.current, phaseId, true);
+    directorRef.current = next;
+    setActivePhaseId(next.phaseId);
+    setAutoCycle(next.autoCycle);
+  };
+
+  const handleToggleAutoCycle = () => {
+    const next = toggleMedspaAutoCycle(directorRef.current);
+    directorRef.current = next;
+    setAutoCycle(next.autoCycle);
+  };
+
+  const activePhaseSpec = useMemo(() => getActivityPhaseSpec(activePhaseId), [activePhaseId]);
 
   const stateRef = useRef({
     theme,
@@ -461,8 +490,8 @@ export function DermalLaser3DStage({
       enablePostBloomOnHighGpu: false,
       antialias: true,
       alpha: false,
-      swiftshaderMinFrameIntervalMs: 185,
-      swiftshaderMaxDpr: 1.0,
+      swiftshaderMinFrameIntervalMs: 320,
+      swiftshaderMaxDpr: 0.85,
     });
     const { renderer, registry, scratch, tierProfile } = runtime;
     const isSwiftShader = tierProfile.tier === 'balanced-swiftshader';
@@ -674,25 +703,25 @@ export function DermalLaser3DStage({
 
     const plinthGeo = registry.track(buildConsolePlinthGeometry());
     const plinthMesh = new THREE.Mesh(plinthGeo, consoleLimestoneMat);
-    plinthMesh.position.set(0, -1.24, -0.08);
+    plinthMesh.position.set(-0.04, -1.24, -0.06);
     plinthMesh.receiveShadow = true;
     plinthMesh.castShadow = true;
     suiteGroup.add(plinthMesh);
 
-    const pedestalGeo = registry.track(new THREE.BoxGeometry(7.2, 0.48, 3.8));
+    const pedestalGeo = registry.track(new THREE.BoxGeometry(3.38, 0.48, 2.76));
     const pedestalMesh = new THREE.Mesh(pedestalGeo, obsidianMat);
-    pedestalMesh.position.set(0, -1.46, -0.18);
+    pedestalMesh.position.set(-0.04, -1.46, -0.08);
     pedestalMesh.receiveShadow = true;
     suiteGroup.add(pedestalMesh);
 
-    const trimGeo = registry.track(new THREE.BoxGeometry(9.08, 0.036, 0.05));
+    const trimGeo = registry.track(new THREE.BoxGeometry(3.56, 0.036, 0.05));
     const trimMesh = new THREE.Mesh(trimGeo, champagneMat);
-    trimMesh.position.set(0, -1.03, 2.58);
+    trimMesh.position.set(-0.04, -1.03, 1.63);
     suiteGroup.add(trimMesh);
 
-    const breadboardGeo = registry.track(new THREE.BoxGeometry(3.85, 0.04, 2.75));
+    const breadboardGeo = registry.track(new THREE.BoxGeometry(3.36, 0.04, 2.58));
     const breadboardMesh = new THREE.Mesh(breadboardGeo, breadboardMat);
-    breadboardMesh.position.set(0, -0.85, -0.12);
+    breadboardMesh.position.set(-0.04, -0.85, -0.06);
     breadboardMesh.receiveShadow = true;
     suiteGroup.add(breadboardMesh);
 
@@ -820,6 +849,7 @@ export function DermalLaser3DStage({
     const microscopeBaseGeo = registry.track(new THREE.LatheGeometry(baseProfile, 40));
     const microscopeBase = new THREE.Mesh(microscopeBaseGeo, titaniumMat);
     microscopeBase.position.set(0, -0.84, -0.05);
+    microscopeBase.scale.set(0.88, 1.0, 0.84);
     microscopeBase.castShadow = true;
     microscopeBase.receiveShadow = true;
     microscopeGroup.add(microscopeBase);
@@ -1270,20 +1300,36 @@ export function DermalLaser3DStage({
     }
 
     // -----------------------------------------------------------------------
-    // 4. Mechanically Anchored Swiss Picosecond Laser Gantry + Handpiece + Beams
+    // 3F. Wave 18 Living World Actors (Dr. Linh, Diagnostic Stand & Scan/Cryo/Glow FX)
+    // -----------------------------------------------------------------------
+    const livingActors = createLivingMedspaActors({
+      registry,
+      champagneMat,
+      titaniumMat,
+      obsidianMat,
+      dermalTopY: BLOCK_TOP_Y,
+      dermalBlockW: BLOCK_W,
+      dermalBlockD: BLOCK_D,
+      floorY: -1.68,
+      isSwiftShader,
+    });
+    scene.add(livingActors.root);
+
+    // -----------------------------------------------------------------------
+    // 4. Mechanically Anchored Pearl & Rose-Gold Swiss Picosecond Laser Gantry + Handpiece + Beams
     // -----------------------------------------------------------------------
     const handpieceAssembly = new THREE.Group();
     scene.add(handpieceAssembly);
 
     // Bolted console stanchion pedestal + shoulder + upper boom + elbow counterweight
-    const GANTRY_SHOULDER_X = 2.48;
-    const GANTRY_SHOULDER_Y = 2.26;
-    const GANTRY_SHOULDER_Z = -0.58;
-    const GANTRY_ELBOW_X = 1.76;
-    const GANTRY_ELBOW_Y = 2.46;
-    const GANTRY_ELBOW_Z = -0.02;
+    const GANTRY_SHOULDER_X = 1.56;
+    const GANTRY_SHOULDER_Y = 2.28;
+    const GANTRY_SHOULDER_Z = -0.96;
+    const GANTRY_ELBOW_X = 1.16;
+    const GANTRY_ELBOW_Y = 2.44;
+    const GANTRY_ELBOW_Z = -0.26;
 
-    const gantryBaseGeo = registry.track(new THREE.CylinderGeometry(0.24, 0.28, 0.1, 24));
+    const gantryBaseGeo = registry.track(new THREE.CylinderGeometry(0.22, 0.25, 0.1, 24));
     const gantryBaseMesh = new THREE.Mesh(gantryBaseGeo, obsidianMat);
     gantryBaseMesh.position.set(GANTRY_SHOULDER_X, -0.81, GANTRY_SHOULDER_Z);
     gantryBaseMesh.castShadow = true;
@@ -1291,13 +1337,13 @@ export function DermalLaser3DStage({
     suiteGroup.add(gantryBaseMesh);
 
     const gantryCollarGeo = registry.track(new THREE.CylinderGeometry(0.105, 0.112, 0.14, 20));
-    const gantryBaseCollar = new THREE.Mesh(gantryCollarGeo, champagneMat);
+    const gantryBaseCollar = new THREE.Mesh(gantryCollarGeo, livingActors.roseGoldMat);
     gantryBaseCollar.position.set(GANTRY_SHOULDER_X, -0.71, GANTRY_SHOULDER_Z);
     suiteGroup.add(gantryBaseCollar);
 
     const stanchionH = GANTRY_SHOULDER_Y - -0.84;
     const stanchionGeo = registry.track(new THREE.CylinderGeometry(0.068, 0.084, stanchionH, 18));
-    const stanchionMesh = new THREE.Mesh(stanchionGeo, titaniumMat);
+    const stanchionMesh = new THREE.Mesh(stanchionGeo, livingActors.pearlMat);
     stanchionMesh.position.set(
       GANTRY_SHOULDER_X,
       -0.84 + stanchionH * 0.5,
@@ -1307,7 +1353,7 @@ export function DermalLaser3DStage({
     suiteGroup.add(stanchionMesh);
 
     const shoulderJointGeo = registry.track(new THREE.SphereGeometry(0.115, 16, 12));
-    const shoulderJoint = new THREE.Mesh(shoulderJointGeo, obsidianMat);
+    const shoulderJoint = new THREE.Mesh(shoulderJointGeo, livingActors.roseGoldMat);
     shoulderJoint.position.set(GANTRY_SHOULDER_X, GANTRY_SHOULDER_Y, GANTRY_SHOULDER_Z);
     shoulderJoint.castShadow = true;
     suiteGroup.add(shoulderJoint);
@@ -1321,7 +1367,7 @@ export function DermalLaser3DStage({
     const upperBoomGeo = registry.track(
       new THREE.CylinderGeometry(0.048, 0.056, upperBoomLen, 14),
     );
-    const upperBoomMesh = new THREE.Mesh(upperBoomGeo, titaniumMat);
+    const upperBoomMesh = new THREE.Mesh(upperBoomGeo, livingActors.pearlMat);
     upperBoomMesh.position.set(
       (GANTRY_SHOULDER_X + GANTRY_ELBOW_X) * 0.5,
       (GANTRY_SHOULDER_Y + GANTRY_ELBOW_Y) * 0.5,
@@ -1335,19 +1381,19 @@ export function DermalLaser3DStage({
     suiteGroup.add(upperBoomMesh);
 
     const elbowJointGeo = registry.track(new THREE.SphereGeometry(0.096, 16, 12));
-    const elbowJoint = new THREE.Mesh(elbowJointGeo, champagneMat);
+    const elbowJoint = new THREE.Mesh(elbowJointGeo, livingActors.roseGoldMat);
     elbowJoint.position.set(GANTRY_ELBOW_X, GANTRY_ELBOW_Y, GANTRY_ELBOW_Z);
     elbowJoint.castShadow = true;
     suiteGroup.add(elbowJoint);
 
     // Dynamic articulated forearm strut + wrist gimbal knuckle (zero-alloc updated in rAF!)
     const forearmGeo = registry.track(new THREE.CylinderGeometry(0.036, 0.042, 1.0, 14));
-    const forearmStrut = new THREE.Mesh(forearmGeo, champagneMat);
+    const forearmStrut = new THREE.Mesh(forearmGeo, livingActors.roseGoldMat);
     forearmStrut.castShadow = true;
     handpieceAssembly.add(forearmStrut);
 
     const wristGimbalGeo = registry.track(new THREE.SphereGeometry(0.072, 14, 10));
-    const wristGimbal = new THREE.Mesh(wristGimbalGeo, titaniumMat);
+    const wristGimbal = new THREE.Mesh(wristGimbalGeo, livingActors.pearlMat);
     wristGimbal.castShadow = true;
     handpieceAssembly.add(wristGimbal);
 
@@ -1355,12 +1401,12 @@ export function DermalLaser3DStage({
     handpieceAssembly.add(handpiecePivot);
 
     const hpGeo = registry.track(buildLaserHandpieceLatheGeometry());
-    const hpMesh = new THREE.Mesh(hpGeo, champagneMat);
+    const hpMesh = new THREE.Mesh(hpGeo, livingActors.pearlMat);
     hpMesh.castShadow = true;
     handpiecePivot.add(hpMesh);
 
     const gripCollarGeo = registry.track(new THREE.CylinderGeometry(0.138, 0.135, 0.34, 24));
-    const gripCollar = new THREE.Mesh(gripCollarGeo, obsidianMat);
+    const gripCollar = new THREE.Mesh(gripCollarGeo, livingActors.roseGoldMat);
     gripCollar.position.y = 0.66;
     handpiecePivot.add(gripCollar);
 
@@ -1477,6 +1523,10 @@ export function DermalLaser3DStage({
     let pulseFlash = 0.42;
     let recoilOffset = 0;
     let calloutAccum = 0;
+    let lastReportedPhaseId: MedspaActivityPhaseId = directorRef.current.phaseId;
+    let smoothSweepX = 0;
+    let smoothSweepZ = 0;
+    let smoothLiftY = 0.16;
 
     const canvas = renderer.domElement;
     canvas.style.cursor = 'grab';
@@ -1716,11 +1766,37 @@ export function DermalLaser3DStage({
         mat.emissiveIntensity = wl === s.calibration.wavelength.wavelengthNm ? 1.95 : 0.45;
       }
 
-      // Aim articulated champagne-gold Swiss laser handpiece at zone spot on dermal cross-section
-      const [spotX, spotZ] = zoneToSurfaceOffsetXZ(s.calibration.zone.code);
+      // Wave 18 Living World Activity Director (zero 60Hz React state churn)
+      if (!s.simPaused && effDt > 0) {
+        directorRef.current = advanceMedspaDirector(directorRef.current, effDt);
+      }
+      const director = directorRef.current;
+      if (director.phaseId !== lastReportedPhaseId) {
+        lastReportedPhaseId = director.phaseId;
+        setActivePhaseId(director.phaseId);
+      }
+      const phaseSpec = getActivityPhaseSpec(director.phaseId);
+      const phaseProgress01 = Math.min(1, director.phaseElapsedSec / phaseSpec.durationSec);
+      const isPicoPhase = director.phaseId === 'pico-laser';
+      const isCryoPhase = director.phaseId === 'cryo-sooth';
+      const isGlowPhase = director.phaseId === 'glow-finish';
+      const isMapPhase = director.phaseId === 'skin-mapping';
+
+      const targetSweepX =
+        Math.sin(elapsedSec * 1.9 * motionScale) * phaseSpec.rigTargets.handpieceSweepAmpX;
+      const targetSweepZ =
+        Math.cos(elapsedSec * 1.45 * motionScale) * phaseSpec.rigTargets.handpieceSweepAmpZ;
+      smoothSweepX = dampValue(smoothSweepX, targetSweepX, 5.2, dt);
+      smoothSweepZ = dampValue(smoothSweepZ, targetSweepZ, 5.2, dt);
+      smoothLiftY = dampValue(smoothLiftY, phaseSpec.rigTargets.handpieceLiftY, 4.4, dt);
+
+      // Aim articulated pearl & rose-gold Swiss laser handpiece at live zone sweep target
+      const [baseSpotX, baseSpotZ] = zoneToSurfaceOffsetXZ(s.calibration.zone.code);
+      const spotX = Math.max(-0.56, Math.min(0.56, baseSpotX + smoothSweepX));
+      const spotZ = Math.max(-0.36, Math.min(0.36, baseSpotZ + smoothSweepZ));
       const hitWorldY = s.octCutawayEnabled ? Math.min(BLOCK_TOP_Y, cutWorldY) : BLOCK_TOP_Y;
-      const tipX = spotX + 0.56;
-      const tipY = hitWorldY + 0.64 + recoilOffset;
+      const tipX = spotX + 0.54;
+      const tipY = hitWorldY + 0.62 + smoothLiftY + recoilOffset;
       const tipZ = spotZ + 0.1;
 
       handpiecePivot.position.set(tipX, tipY, tipZ);
@@ -1751,22 +1827,41 @@ export function DermalLaser3DStage({
       primaryBeamMesh.position.set((tipX + spotX) * 0.5, (tipY + hitWorldY) * 0.5, (tipZ + spotZ) * 0.5);
       primaryBeamMesh.quaternion.copy(handpiecePivot.quaternion);
       primaryBeamMesh.scale.set(1, Math.max(0.15, beamLen), 1);
+      primaryBeamMesh.visible = !isGlowPhase;
 
-      const beamHex = s.calibration.wavelength.beamHex;
+      const phasePulseWave = isPicoPhase
+        ? 0.45 + 0.45 * Math.pow(0.5 + 0.5 * Math.sin(elapsedSec * 6.4 * motionScale), 3)
+        : isMapPhase
+        ? 0.2
+        : 0.12;
+      const effectivePulseFlash = Math.min(1.0, Math.max(pulseFlash, phasePulseWave));
+      const beamHex = isPicoPhase
+        ? '#F59E0B'
+        : isMapPhase
+        ? '#22D3EE'
+        : isCryoPhase
+        ? '#38BDF8'
+        : s.calibration.wavelength.beamHex;
       wlRingMat.color.set(beamHex);
       wlRingMat.emissive.set(beamHex);
-      (archCoveMat.uniforms.uBeamTint.value as THREE.Color).set(beamHex);
+      (archCoveMat.uniforms.uBeamTint.value as THREE.Color).set(
+        isGlowPhase ? '#E4BC6E' : beamHex,
+      );
       beamShaderMat.uniforms.uTime.value = elapsedSec;
       (beamShaderMat.uniforms.uBeamColor.value as THREE.Color).set(beamHex);
-      beamShaderMat.uniforms.uPulseFlash.value = pulseFlash;
+      beamShaderMat.uniforms.uPulseFlash.value = effectivePulseFlash;
       beamShaderMat.uniforms.uBlocked.value = s.calibration.interlockBlocked ? 1.0 : 0.0;
       reticleMat.color.set(s.calibration.interlockBlocked ? '#DC2626' : beamHex);
       reticleMesh.position.set(spotX, hitWorldY + 0.022, spotZ);
-      const reticleScale = 0.94 + Math.sin(elapsedSec * 4.2) * 0.06 + pulseFlash * 0.16;
+      const reticleScale = 0.94 + Math.sin(elapsedSec * 4.2) * 0.06 + effectivePulseFlash * 0.16;
       reticleMesh.scale.set(reticleScale, 1, reticleScale);
 
       fracBeamMat.color.set(beamHex);
-      fracBeamMat.opacity = (s.calibration.interlockBlocked ? 0.28 : 0.68) + pulseFlash * 0.3;
+      fracBeamMat.opacity =
+        isGlowPhase
+          ? 0.12
+          : (s.calibration.interlockBlocked ? 0.28 : isPicoPhase ? 0.78 : 0.46) +
+            effectivePulseFlash * 0.24;
       const penFactor = Math.min(1, s.calibration.diffusionDepthMm / HISTOLOGY_TOTAL_MM);
       const topLocalY = s.octCutawayEnabled ? Math.min(BLOCK_H * 0.5, cutLocalY) : BLOCK_H * 0.5;
       for (let i = 0; i < FRAC_COUNT; i += 1) {
@@ -1777,15 +1872,20 @@ export function DermalLaser3DStage({
         const cy = topLocalY - colDepthWorld * 0.5;
         scratch.vec3A.set(cx, cy, cz);
         scratch.quatA.identity();
-        scratch.vec3C.set(0.88 + pulseFlash * 0.52, colDepthWorld, 0.88 + pulseFlash * 0.52);
+        scratch.vec3C.set(
+          0.88 + effectivePulseFlash * 0.52,
+          colDepthWorld,
+          0.88 + effectivePulseFlash * 0.52,
+        );
         scratch.mat4A.compose(scratch.vec3A, scratch.quatA, scratch.vec3C);
         fracBeamInst.setMatrixAt(i, scratch.mat4A);
       }
       fracBeamInst.instanceMatrix.needsUpdate = true;
 
-      const cryoActive = s.calibration.cryogenOn ? 1.0 : 0.0;
-      cryoMistMesh.visible = s.calibration.cryogenOn;
-      if (s.calibration.cryogenOn) {
+      const cryoEnabledNow = s.calibration.cryogenOn || isCryoPhase;
+      const cryoActive = isCryoPhase ? 1.0 : s.calibration.cryogenOn ? 0.65 : 0.0;
+      cryoMistMesh.visible = cryoEnabledNow;
+      if (cryoEnabledNow) {
         const nozX = tipX + 0.15;
         const nozY = tipY + 0.04;
         const nozZ = tipZ + 0.04;
@@ -1798,7 +1898,21 @@ export function DermalLaser3DStage({
       }
       cryoMistMat.uniforms.uTime.value = elapsedSec;
       cryoMistMat.uniforms.uActive.value = cryoActive;
-      cryoMistMat.uniforms.uBurst.value = pulseFlash;
+      cryoMistMat.uniforms.uBurst.value = isCryoPhase ? 0.92 : effectivePulseFlash;
+
+      // Update Dr. Linh, Illuminated Clinic Diagnostic Stand & Dermal Scan/Cryo/Glow FX
+      livingActors.update({
+        dt: effDt > 0 ? effDt : dt,
+        elapsedSec,
+        motionScale,
+        phaseId: director.phaseId,
+        phaseProgress01,
+        fitzpatrick: s.calibration.fitzpatrick,
+        roadmapWeek: s.roadmapWeek,
+        isDarkTheme: s.theme === 'dark',
+        pulseFlash: effectivePulseFlash,
+        scratch,
+      });
 
       const isXray = s.cameraMode === 'dermal-xray' || s.cameraMode === 'collagen-xray';
       const targetXray = isXray ? 1.0 : 0.0;
@@ -1808,10 +1922,13 @@ export function DermalLaser3DStage({
       (subsurfaceMat.uniforms.uBeamColor.value as THREE.Color).set(beamHex);
       subsurfaceMat.uniforms.uWavelengthNm.value = s.calibration.wavelength.wavelengthNm;
       subsurfaceMat.uniforms.uPenetrationNorm.value = Math.max(0.16, Math.min(0.88, penFactor * 1.25));
-      subsurfaceMat.uniforms.uPulseEnergy.value = pulseFlash;
+      subsurfaceMat.uniforms.uPulseEnergy.value = effectivePulseFlash;
       subsurfaceMat.uniforms.uCryoActive.value = cryoActive;
       subsurfaceMat.uniforms.uFitzpatrickMelanin.value = 0.45 + (s.calibration.fitzpatrick - 1) * 0.34;
-      subsurfaceMat.uniforms.uCollagenBoost.value = s.roadmapWeek / 12;
+      subsurfaceMat.uniforms.uCollagenBoost.value = Math.min(
+        1.0,
+        s.roadmapWeek / 12 + (isGlowPhase ? 0.22 : 0),
+      );
       subsurfaceMat.uniforms.uXrayMode.value = dampValue(
         subsurfaceMat.uniforms.uXrayMode.value as number,
         targetXray,
@@ -2046,21 +2163,129 @@ export function DermalLaser3DStage({
         ))}
       </div>
 
-      {/* Bottom-Left Histological Stratum Readout Chip */}
-      <div className="pointer-events-none absolute bottom-3 left-3 flex items-center gap-2">
+      {/* Bottom HUD: Histological Stratum Readout + Compact Clinic Living Treatment Bar */}
+      <div className="pointer-events-none absolute bottom-2.5 left-2.5 right-2.5 flex flex-wrap items-end justify-between gap-2">
         <div
-          className="font-mono-tech rounded-lg border px-2.5 py-1 text-[10px]"
+          className="hidden md:flex font-mono-tech items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[10px]"
           style={{
             backgroundColor: 'rgba(15, 23, 42, 0.86)',
             borderColor: 'rgba(255, 255, 255, 0.16)',
             color: '#F8FAFC',
           }}
         >
-          <span className="opacity-70">{locale === 'vi' ? 'Tầng đang chọn:' : 'Active Stratum:'}</span>{' '}
-          <strong style={{ color: '#FDE68A' }}>{activeStratumSpec.label[locale]}</strong>{' '}
-          <span className="opacity-70">
-            ({activeStratumSpec.minDepthMm.toFixed(2)}–{activeStratumSpec.maxDepthMm.toFixed(2)}mm)
+          <span className="opacity-70">{locale === 'vi' ? 'Tầng:' : 'Stratum:'}</span>
+          <strong style={{ color: '#FDE68A' }}>{activeStratumSpec.label[locale]}</strong>
+          <span className="opacity-65">
+            ({activeStratumSpec.minDepthMm.toFixed(1)}–{activeStratumSpec.maxDepthMm.toFixed(1)}mm)
           </span>
+        </div>
+
+        {/* Clinic Living Treatment Bar (4 clickable choreography phases + Auto-Cycle toggle) */}
+        <div
+          data-testid="clinic-living-treatment-bar"
+          className="pointer-events-auto max-w-full rounded-xl border px-2 py-1.5 shadow-lg"
+          style={{
+            backgroundColor:
+              theme === 'dark' ? 'rgba(15, 23, 42, 0.9)' : 'rgba(250, 248, 244, 0.92)',
+            borderColor:
+              theme === 'dark' ? 'rgba(217, 165, 141, 0.4)' : 'rgba(154, 120, 66, 0.38)',
+            color: theme === 'dark' ? '#F8FAFC' : '#1B1815',
+          }}
+        >
+          <div className="hidden sm:flex items-center justify-between gap-3 px-1 pb-1 mb-1 border-b" style={{ borderColor: theme === 'dark' ? 'rgba(255,255,255,0.1)' : 'rgba(27,24,21,0.1)' }}>
+            <div className="flex items-center gap-1.5 min-w-0 font-mono-tech text-[9.5px]">
+              <span
+                className="h-2 w-2 rounded-full shrink-0"
+                style={{ backgroundColor: activePhaseSpec.accentHex }}
+              />
+              <span className="font-bold uppercase tracking-[0.08em] shrink-0" style={{ color: theme === 'dark' ? '#E4C894' : '#7D5E2E' }}>
+                {locale === 'vi' ? 'BS. LINH LIVE' : 'DR. LINH LIVE'}
+              </span>
+              <span className="opacity-75 truncate">{activePhaseSpec.actorStatus[locale]}</span>
+            </div>
+            <span className="font-mono-tech text-[9px] font-semibold uppercase tracking-wider opacity-65 shrink-0">
+              {activePhaseSpec.code}
+            </span>
+          </div>
+
+          <div
+            className="flex flex-wrap items-center gap-1"
+            role="group"
+            aria-label={locale === 'vi' ? 'Chu trình điều trị trực tiếp' : 'Clinic Living Treatment Phases'}
+          >
+            {MEDSPA_ACTIVITY_PHASES.map((phase) => {
+              const isActive = phase.id === activePhaseId;
+              return (
+                <button
+                  key={phase.id}
+                  type="button"
+                  data-testid={`btn-phase-${phase.id}`}
+                  aria-pressed={isActive}
+                  onClick={() => handleSelectPhase(phase.id)}
+                  className="inline-flex items-center gap-1 rounded-full border px-2 py-1 font-mono-tech text-[9.5px] sm:text-[10px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                  style={{
+                    backgroundColor: isActive
+                      ? theme === 'dark'
+                        ? 'rgba(217, 165, 141, 0.24)'
+                        : '#1B1815'
+                      : theme === 'dark'
+                      ? 'rgba(30, 41, 59, 0.72)'
+                      : 'rgba(255, 255, 255, 0.82)',
+                    borderColor: isActive
+                      ? phase.accentHex
+                      : theme === 'dark'
+                      ? 'rgba(148, 163, 184, 0.28)'
+                      : 'rgba(27, 24, 21, 0.16)',
+                    color: isActive
+                      ? theme === 'dark'
+                        ? '#F8FAFC'
+                        : '#FAF8F4'
+                      : theme === 'dark'
+                      ? '#CBD5E1'
+                      : '#3A342E',
+                  }}
+                >
+                  <span
+                    className="h-1.5 w-1.5 rounded-full shrink-0"
+                    style={{ backgroundColor: phase.accentHex }}
+                  />
+                  <span>{phase.label[locale]}</span>
+                </button>
+              );
+            })}
+
+            <button
+              type="button"
+              data-testid="btn-phase-autocycle"
+              aria-pressed={autoCycle}
+              onClick={handleToggleAutoCycle}
+              className="inline-flex items-center gap-1 rounded-full border px-2 py-1 font-mono-tech text-[9.5px] sm:text-[10px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
+              style={{
+                backgroundColor: autoCycle
+                  ? theme === 'dark'
+                    ? 'rgba(14, 165, 233, 0.2)'
+                    : 'rgba(154, 120, 66, 0.16)'
+                  : 'transparent',
+                borderColor: autoCycle
+                  ? theme === 'dark'
+                    ? 'rgba(56, 189, 248, 0.55)'
+                    : 'rgba(125, 94, 46, 0.52)'
+                  : theme === 'dark'
+                  ? 'rgba(148, 163, 184, 0.28)'
+                  : 'rgba(27, 24, 21, 0.18)',
+                color: autoCycle
+                  ? theme === 'dark'
+                    ? '#7DD3FC'
+                    : '#7D5E2E'
+                  : theme === 'dark'
+                  ? '#94A3B8'
+                  : '#6C635A',
+              }}
+            >
+              <RefreshClockIcon className="h-3 w-3 shrink-0" />
+              <span>{locale === 'vi' ? 'Tự Động' : 'Auto'}</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

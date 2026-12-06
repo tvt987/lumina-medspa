@@ -133,3 +133,10 @@ export {
   type SubsurfaceDermalOptions,
   type DermalPbrMaps,
 } from './dermalShaders';
+
+export {
+  createLivingMedspaActors,
+  type LivingMedspaActorsOptions,
+  type LivingMedspaUpdateParams,
+  type LivingMedspaActorsHandle,
+} from './livingMedspaActors';

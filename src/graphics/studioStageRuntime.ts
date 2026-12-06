@@ -724,8 +724,9 @@ export class StudioStageRuntime {
       return;
     }
 
-    // Wave 14 Anti-Lag: non-blocking WebGL2 fenceSync prevents GPU queue pile-up without main-thread stall
-    if (this.activeFence !== null) {
+    // Wave 14 Anti-Lag: non-blocking WebGL2 fenceSync prevents real-GPU queue pile-up
+    // (skipped on balanced-swiftshader where timer pacing already prevents compositor saturation)
+    if (this.activeTier === 'high-gpu' && this.activeFence !== null) {
       const glCtx = this.renderer.getContext();
       if (typeof WebGL2RenderingContext !== 'undefined' && glCtx instanceof WebGL2RenderingContext) {
         const waitStatus = glCtx.clientWaitSync(this.activeFence, 0, 0);
@@ -765,10 +766,12 @@ export class StudioStageRuntime {
     } else {
       this.renderer.render(this.scene, this.camera);
     }
-    const _glF = this.renderer.getContext();
-    if (typeof WebGL2RenderingContext !== 'undefined' && _glF instanceof WebGL2RenderingContext) {
-      this.activeFence = _glF.fenceSync(_glF.SYNC_GPU_COMMANDS_COMPLETE, 0);
-      this.fenceIssuedAtMs = nowMs;
+    if (this.activeTier === 'high-gpu') {
+      const _glF = this.renderer.getContext();
+      if (typeof WebGL2RenderingContext !== 'undefined' && _glF instanceof WebGL2RenderingContext) {
+        this.activeFence = _glF.fenceSync(_glF.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        this.fenceIssuedAtMs = nowMs;
+      }
     }
     const workMs = Math.max(0.5, performance.now() - workStartMs);
     this.renderWorkMs = workMs;
