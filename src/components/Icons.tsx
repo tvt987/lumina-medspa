@@ -331,3 +331,12 @@ export function CameraOrbitIcon(props: IconProps) {
     </svg>
   );
 }
+
+export function BookOpenIcon(props: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true" {...props}>
+      <path d="M12 6.2C10.4 4.9 8.1 4.4 5.5 4.8L4 5.1V18.8L5.6 18.5C8.1 18.1 10.4 18.6 12 19.8" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M12 6.2C13.6 4.9 15.9 4.4 18.5 4.8L20 5.1V18.8L18.4 18.5C15.9 18.1 13.6 18.6 12 19.8V6.2Z" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}

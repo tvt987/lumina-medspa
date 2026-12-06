@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { LuminaApiMode } from '../engines/apiClient';
 import type { Currency, Locale, Theme } from '../types/clinical';
 import {
+  BookOpenIcon,
   CloseIcon,
   LuminaMark,
   MenuIcon,
@@ -20,6 +21,7 @@ interface HeaderProps {
   onToggleCurrency: () => void;
   onToggleTheme: () => void;
   onToggleShortcuts?: () => void;
+  onOpenDocs?: () => void;
   onNavigate: (sectionId: string) => void;
 }
 
@@ -34,6 +36,7 @@ export function Header({
   onToggleCurrency,
   onToggleTheme,
   onToggleShortcuts,
+  onOpenDocs,
   onNavigate,
 }: HeaderProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -211,6 +214,31 @@ export function Header({
                   : 'Daylight'}
               </span>
             </button>
+
+            {onOpenDocs && (
+              <button
+                type="button"
+                data-testid="project-docs-launcher"
+                onClick={onOpenDocs}
+                aria-label={
+                  locale === 'vi'
+                    ? 'Mở Tài Liệu Dự Án & Kiến Trúc Kỹ Thuật'
+                    : 'Open Project Documentation & Tech Stack'
+                }
+                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full border font-mono-tech text-[10px] font-semibold tracking-wide transition-colors cursor-pointer whitespace-nowrap"
+                style={{
+                  borderColor: 'var(--accent)',
+                  backgroundColor: 'var(--accent-soft)',
+                  color: 'var(--accent-strong)',
+                }}
+              >
+                <BookOpenIcon className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden sm:inline">
+                  {locale === 'vi' ? 'Tài Liệu' : 'Docs & Tech'}
+                </span>
+                <span className="sm:hidden">Docs</span>
+              </button>
+            )}
 
             <button
               type="button"

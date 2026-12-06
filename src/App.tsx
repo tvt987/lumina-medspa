@@ -38,6 +38,7 @@ import type {
 // Single consolidated lazy chunk for ALL below-the-fold clinical modules & A4 print dossier
 // (prevents 15+ simultaneous dynamic module GET bursts at T=0 while keeping entry JS <= 55 kB).
 const ClinicalBelowFoldSuite = lazy(() => import('./components/ClinicalBelowFoldSuite'));
+const ProjectDocsDrawer = lazy(() => import('./components/ProjectDocsDrawer'));
 
 function SectionSkeleton({ id }: { id: string }) {
   return (
@@ -99,7 +100,13 @@ export function App() {
   const [activePassCode, setActivePassCode] = useState<string | null>(null);
   const [printTargetCode, setPrintTargetCode] = useState<string | null>(null);
   const [shortcutLegendOpen, setShortcutLegendOpen] = useState<boolean>(false);
+  const [docsOpen, setDocsOpen] = useState<boolean>(false);
   const [belowFoldReady, setBelowFoldReady] = useState<boolean>(false);
+
+  const handleOpenDocs = () => {
+    setBelowFoldReady(true);
+    setDocsOpen(true);
+  };
 
   // Stagger the single below-the-fold chunk slightly after initial 3D hero stage mount
   useEffect(() => {
@@ -149,6 +156,10 @@ export function App() {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setShortcutLegendOpen((open) => (open ? false : open));
+        setDocsOpen((open) => (open ? false : open));
+        return;
+      }
+      if (docsOpen) {
         return;
       }
       const target = e.target as HTMLElement | null;
@@ -192,7 +203,7 @@ export function App() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
+  }, [docsOpen]);
 
   const bookedRecords = useMemo(
     () => deriveActiveBookedSlots(vaultAppointments),
@@ -390,6 +401,7 @@ export function App() {
             setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))
           }
           onToggleShortcuts={() => setShortcutLegendOpen((prev) => !prev)}
+          onOpenDocs={handleOpenDocs}
           onNavigate={scrollToSection}
         />
 
@@ -459,6 +471,16 @@ export function App() {
         locale={locale}
         onClose={() => setShortcutLegendOpen(false)}
       />
+
+      {(belowFoldReady || docsOpen) && (
+        <Suspense fallback={null}>
+          <ProjectDocsDrawer
+            open={docsOpen}
+            locale={locale}
+            onClose={() => setDocsOpen(false)}
+          />
+        </Suspense>
+      )}
     </>
   );
 }
