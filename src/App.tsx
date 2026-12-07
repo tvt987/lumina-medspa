@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, startTransition, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { Footer } from './components/Footer';
 import { Header } from './components/Header';
 import { HeroSection } from './components/HeroSection';
@@ -101,16 +101,22 @@ export function App() {
   const [printTargetCode, setPrintTargetCode] = useState<string | null>(null);
   const [shortcutLegendOpen, setShortcutLegendOpen] = useState<boolean>(false);
   const [docsOpen, setDocsOpen] = useState<boolean>(false);
+  const [docsMounted, setDocsMounted] = useState<boolean>(false);
   const [belowFoldReady, setBelowFoldReady] = useState<boolean>(false);
 
+  const deferredSelectedTreatmentIds = useDeferredValue(selectedTreatmentIds);
+  const deferredSessionMap = useDeferredValue(sessionMap);
+
   const handleOpenDocs = () => {
-    setBelowFoldReady(true);
+    setDocsMounted(true);
     setDocsOpen(true);
   };
 
   // Stagger the single below-the-fold chunk slightly after initial 3D hero stage mount
   useEffect(() => {
-    const timer = window.setTimeout(() => setBelowFoldReady(true), 240);
+    const timer = window.setTimeout(() => {
+      startTransition(() => setBelowFoldReady(true));
+    }, 240);
     return () => window.clearTimeout(timer);
   }, []);
 
@@ -247,59 +253,69 @@ export function App() {
   };
 
   const handleSelectTreatmentForBooking = (treatment: Treatment) => {
-    setSelectedTreatmentIds((prev) =>
-      prev.includes(treatment.id) ? prev : [treatment.id]
-    );
-    setSelectedDoctorId(treatment.leadDoctorId);
-    setActivePassCode(null);
+    startTransition(() => {
+      setSelectedTreatmentIds((prev) =>
+        prev.includes(treatment.id) ? prev : [treatment.id]
+      );
+      setSelectedDoctorId(treatment.leadDoctorId);
+      setActivePassCode(null);
+    });
     scrollToSection('booking');
   };
 
   const handleToggleComboTreatment = (treatmentId: string) => {
-    setActivePassCode(null);
-    setSelectedTreatmentIds((prev) => {
-      if (prev.includes(treatmentId)) {
-        return prev.length > 1 ? prev.filter((id) => id !== treatmentId) : prev;
-      }
-      return [...prev, treatmentId];
+    startTransition(() => {
+      setActivePassCode(null);
+      setSelectedTreatmentIds((prev) => {
+        if (prev.includes(treatmentId)) {
+          return prev.length > 1 ? prev.filter((id) => id !== treatmentId) : prev;
+        }
+        return [...prev, treatmentId];
+      });
     });
   };
 
   const handleChangeSessions = (treatmentId: string, nextSessions: number) => {
     const safeSessions = Math.max(1, Math.min(3, Math.round(nextSessions)));
-    setSessionMap((prev) => ({
-      ...prev,
-      [treatmentId]: safeSessions,
-    }));
+    startTransition(() => {
+      setSessionMap((prev) => ({
+        ...prev,
+        [treatmentId]: safeSessions,
+      }));
+    });
   };
 
   const handleApplyPresetBundle = (
     treatmentIds: string[],
     sessions?: Record<string, number>
   ) => {
-    setSelectedTreatmentIds(treatmentIds);
-    setSessionMap(sessions ?? {});
-    const primaryTreatment = TREATMENTS.find((t) => t.id === treatmentIds[0]);
-    if (primaryTreatment) {
-      setSelectedDoctorId(primaryTreatment.leadDoctorId);
-    }
-    setMemberComboOptIn(true);
-    setActivePassCode(null);
+    startTransition(() => {
+      setSelectedTreatmentIds(treatmentIds);
+      setSessionMap(sessions ?? {});
+      const primaryTreatment = TREATMENTS.find((t) => t.id === treatmentIds[0]);
+      if (primaryTreatment) {
+        setSelectedDoctorId(primaryTreatment.leadDoctorId);
+      }
+      setMemberComboOptIn(true);
+      setActivePassCode(null);
+    });
   };
 
   const handleApplyRecommendation = (
     rec: DiagnosticRecommendation,
     useCombo: boolean
   ) => {
-    setSelectedTreatmentIds(
-      useCombo
-        ? [rec.primaryTreatment.id, rec.complementaryTreatment.id]
-        : [rec.primaryTreatment.id]
-    );
-    setSessionMap({});
-    setSelectedDoctorId(rec.recommendedDoctorId);
-    setMemberComboOptIn(useCombo);
-    setActivePassCode(null);
+    startTransition(() => {
+      setSelectedTreatmentIds(
+        useCombo
+          ? [rec.primaryTreatment.id, rec.complementaryTreatment.id]
+          : [rec.primaryTreatment.id]
+      );
+      setSessionMap({});
+      setSelectedDoctorId(rec.recommendedDoctorId);
+      setMemberComboOptIn(useCombo);
+      setActivePassCode(null);
+    });
     scrollToSection('booking');
   };
 
@@ -308,12 +324,14 @@ export function App() {
     paymentOption: PaymentPlanOptionId,
     targetSection: 'booking' | 'bundle-estimator'
   ) => {
-    setSelectedTreatmentIds(plan.recommendedTreatmentIds);
-    setSessionMap(plan.recommendedSessionMap);
-    setSelectedDoctorId(plan.leadDoctorId);
-    setInstallmentMonths(resolveInstallmentMonthsFromPaymentOption(paymentOption));
-    setMemberComboOptIn(paymentOption !== 'pay-per-session');
-    setActivePassCode(null);
+    startTransition(() => {
+      setSelectedTreatmentIds(plan.recommendedTreatmentIds);
+      setSessionMap(plan.recommendedSessionMap);
+      setSelectedDoctorId(plan.leadDoctorId);
+      setInstallmentMonths(resolveInstallmentMonthsFromPaymentOption(paymentOption));
+      setMemberComboOptIn(paymentOption !== 'pay-per-session');
+      setActivePassCode(null);
+    });
     scrollToSection(targetSection);
   };
 
@@ -431,8 +449,8 @@ export function App() {
               <ClinicalBelowFoldSuite
                 locale={locale}
                 currency={currency}
-                selectedTreatmentIds={selectedTreatmentIds}
-                sessionMap={sessionMap}
+                selectedTreatmentIds={deferredSelectedTreatmentIds}
+                sessionMap={deferredSessionMap}
                 selectedDoctorId={selectedDoctorId}
                 memberComboOptIn={memberComboOptIn}
                 installmentMonths={installmentMonths}
@@ -472,7 +490,7 @@ export function App() {
         onClose={() => setShortcutLegendOpen(false)}
       />
 
-      {(belowFoldReady || docsOpen) && (
+      {(docsMounted || docsOpen) && (
         <Suspense fallback={null}>
           <ProjectDocsDrawer
             open={docsOpen}

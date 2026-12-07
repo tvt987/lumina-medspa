@@ -1,4 +1,4 @@
-import { Suspense, lazy, useMemo, useState } from 'react';
+import { Suspense, lazy, startTransition, useDeferredValue, useMemo, useState } from 'react';
 import {
   FACIAL_TREATMENT_ZONES,
   HISTOLOGICAL_STRATA_42MM,
@@ -99,46 +99,59 @@ export function HeroSection({
   const [suiteLockedCode, setSuiteLockedCode] = useState<string | null>(null);
   const [exportStamp, setExportStamp] = useState<string | null>(null);
 
+  const deferredFluenceJcm2 = useDeferredValue(fluenceJcm2);
+  const deferredOctSliceMm = useDeferredValue(octSliceMm);
+  const deferredRoadmapWeek = useDeferredValue(roadmapWeek);
+  const deferredFitzpatrick = useDeferredValue(fitzpatrick);
+
   const calibration = useMemo(
     () =>
       computeLaserCalibration(
         zoneId,
-        fitzpatrick,
+        deferredFitzpatrick,
         wavelengthNm,
-        fluenceJcm2,
+        deferredFluenceJcm2,
         cryogenOn,
       ),
-    [zoneId, fitzpatrick, wavelengthNm, fluenceJcm2, cryogenOn],
+    [zoneId, deferredFitzpatrick, wavelengthNm, deferredFluenceJcm2, cryogenOn],
   );
 
+  const deferredCalibration = useDeferredValue(calibration);
+
   const handleSelectZone = (nextId: FacialZoneId) => {
-    setZoneId(nextId);
-    const nextZone = FACIAL_TREATMENT_ZONES.find((z) => z.id === nextId);
-    if (nextZone) {
-      const safe = computeAutoCalibratedParams(
-        nextId,
-        fitzpatrick,
-        nextZone.recommendedWavelengthNm,
-      );
-      setWavelengthNm(safe.wavelengthNm);
-      setFluenceJcm2(safe.fluenceJcm2);
-    }
-    setSuiteLockedCode(null);
+    startTransition(() => {
+      setZoneId(nextId);
+      const nextZone = FACIAL_TREATMENT_ZONES.find((z) => z.id === nextId);
+      if (nextZone) {
+        const safe = computeAutoCalibratedParams(
+          nextId,
+          fitzpatrick,
+          nextZone.recommendedWavelengthNm,
+        );
+        setWavelengthNm(safe.wavelengthNm);
+        setFluenceJcm2(safe.fluenceJcm2);
+      }
+      setSuiteLockedCode(null);
+    });
   };
 
   const handleSelectStratum = (stratumId: HistologicalStratumId) => {
-    setSelectedStratum(stratumId);
-    const spec = HISTOLOGICAL_STRATA_42MM.find((s) => s.id === stratumId);
-    if (spec) {
-      const safe = computeAutoCalibratedParams(zoneId, fitzpatrick, spec.recommendedWavelengthNm);
-      setWavelengthNm(safe.wavelengthNm);
-      setFluenceJcm2(safe.fluenceJcm2);
-    }
+    startTransition(() => {
+      setSelectedStratum(stratumId);
+      const spec = HISTOLOGICAL_STRATA_42MM.find((s) => s.id === stratumId);
+      if (spec) {
+        const safe = computeAutoCalibratedParams(zoneId, fitzpatrick, spec.recommendedWavelengthNm);
+        setWavelengthNm(safe.wavelengthNm);
+        setFluenceJcm2(safe.fluenceJcm2);
+      }
+    });
   };
 
   const handleSelectWavelength = (nextWl: LaserWavelengthNm) => {
-    setWavelengthNm(nextWl);
-    setFluenceJcm2(LASER_WAVELENGTH_PROFILES[nextWl].defaultFluenceJcm2);
+    startTransition(() => {
+      setWavelengthNm(nextWl);
+      setFluenceJcm2(LASER_WAVELENGTH_PROFILES[nextWl].defaultFluenceJcm2);
+    });
   };
 
   const handleFirePulse = () => {
@@ -146,15 +159,19 @@ export function HeroSection({
       setBlockedFlashId((v) => v + 1);
       return;
     }
-    setPulseCount((c) => c + 1);
-    setPulseTriggerId((v) => v + 1);
+    startTransition(() => {
+      setPulseCount((c) => c + 1);
+      setPulseTriggerId((v) => v + 1);
+    });
   };
 
   const handleAutoCalibrate = () => {
-    const safe = computeAutoCalibratedParams(zoneId, fitzpatrick, wavelengthNm);
-    setWavelengthNm(safe.wavelengthNm);
-    setFluenceJcm2(safe.fluenceJcm2);
-    setCryogenOn(safe.cryogenOn);
+    startTransition(() => {
+      const safe = computeAutoCalibratedParams(zoneId, fitzpatrick, wavelengthNm);
+      setWavelengthNm(safe.wavelengthNm);
+      setFluenceJcm2(safe.fluenceJcm2);
+      setCryogenOn(safe.cryogenOn);
+    });
   };
 
   const handleLockSuite = () => {
@@ -257,11 +274,11 @@ export function HeroSection({
               <DermalLaser3DStage
                 locale={locale}
                 theme={theme}
-                calibration={calibration}
+                calibration={deferredCalibration}
                 cameraMode={cameraMode}
-                octSliceMm={octSliceMm}
+                octSliceMm={deferredOctSliceMm}
                 octCutawayEnabled={octCutawayEnabled}
-                roadmapWeek={roadmapWeek}
+                roadmapWeek={deferredRoadmapWeek}
                 selectedStratum={selectedStratum}
                 pulseCount={pulseCount}
                 pulseTriggerId={pulseTriggerId}
@@ -285,7 +302,7 @@ export function HeroSection({
                     key={cam.id}
                     type="button"
                     data-testid={`btn-cam-${cam.id}`}
-                    onClick={() => setCameraMode(cam.id)}
+                    onClick={() => startTransition(() => setCameraMode(cam.id))}
                     className="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 font-mono-tech text-[10px] font-semibold uppercase tracking-[0.06em] transition-colors cursor-pointer whitespace-nowrap"
                     style={{
                       backgroundColor: active ? 'var(--ink)' : 'var(--surface-elevated)',
@@ -399,7 +416,7 @@ export function HeroSection({
                     role="tab"
                     aria-selected={active}
                     data-testid={`tab-inspector-${tab.id}`}
-                    onClick={() => setInspectorTab(tab.id)}
+                    onClick={() => startTransition(() => setInspectorTab(tab.id))}
                     className="rounded-lg border px-1.5 py-1.5 font-mono-tech text-[10px] font-bold uppercase tracking-wide text-center whitespace-nowrap cursor-pointer"
                     style={{
                       backgroundColor: active ? 'var(--ink)' : 'var(--surface-elevated)',
@@ -495,7 +512,7 @@ export function HeroSection({
                             key={level}
                             type="button"
                             data-testid={`btn-fitz-${level}`}
-                            onClick={() => setFitzpatrick(level)}
+                            onClick={() => startTransition(() => setFitzpatrick(level))}
                             className="rounded-lg border py-1 font-mono-tech text-[11px] font-bold transition-all cursor-pointer"
                             style={{
                               backgroundColor: active ? 'var(--ink)' : 'var(--surface-elevated)',
@@ -538,7 +555,7 @@ export function HeroSection({
                       <button
                         type="button"
                         data-testid="btn-cryogen-toggle"
-                        onClick={() => setCryogenOn((v) => !v)}
+                        onClick={() => startTransition(() => setCryogenOn((v) => !v))}
                         className="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 font-mono-tech text-[9.5px] font-semibold transition-colors cursor-pointer"
                         style={{
                           backgroundColor: cryogenOn ? 'rgba(14, 116, 144, 0.14)' : 'var(--surface-elevated)',
@@ -611,9 +628,9 @@ export function HeroSection({
               {inspectorTab === 'spectrum' && (
                 <SpectralChromophoreLab
                   locale={locale}
-                  fitzpatrick={fitzpatrick}
+                  fitzpatrick={deferredFitzpatrick}
                   wavelengthNm={wavelengthNm}
-                  calibration={calibration}
+                  calibration={deferredCalibration}
                   onSelectWavelength={handleSelectWavelength}
                 />
               )}
@@ -622,7 +639,7 @@ export function HeroSection({
                 <CollagenWeekScrubber
                   locale={locale}
                   roadmapWeek={roadmapWeek}
-                  fitzpatrick={fitzpatrick}
+                  fitzpatrick={deferredFitzpatrick}
                   onChangeWeek={setRoadmapWeek}
                   onJumpToFullRoadmap={onStartDiagnostic}
                 />
@@ -632,8 +649,8 @@ export function HeroSection({
                 <ProtocolComparatorDrawer
                   locale={locale}
                   currency={currency}
-                  fitzpatrick={fitzpatrick}
-                  roadmapWeek={roadmapWeek}
+                  fitzpatrick={deferredFitzpatrick}
+                  roadmapWeek={deferredRoadmapWeek}
                   activeWavelengthNm={wavelengthNm}
                   onSelectWavelength={handleSelectWavelength}
                   onExportJson={handleExportJson}

@@ -19,6 +19,22 @@ import {
   type MedspaDirectorState,
 } from '../engines/medspaActivityDirector';
 import {
+  createMedspaAudioFoley,
+  type MedspaAudioFoleyController,
+} from '../engines/medspaAudioFoley';
+import {
+  MEDSPA_GUIDED_TOUR_STOPS,
+  advanceMedspaGuidedTour,
+  cancelMedspaGuidedTour,
+  createMedspaGuidedTourState,
+  evaluateMedspaGuidedTour,
+  getMedspaTourStop,
+  jumpMedspaGuidedTourStop,
+  startMedspaGuidedTour,
+  type GuidedCameraPose,
+  type MedspaGuidedTourState,
+} from '../engines/medspaGuidedTour';
+import {
   STUDIO_EVENTS,
   createFpsTelemetryTracker,
   resolveMotionScale,
@@ -45,7 +61,15 @@ import {
   type ProjectedCalloutPin,
 } from '../graphics';
 import type { Locale, Theme } from '../types/clinical';
-import { AlertTriangleIcon, RefreshClockIcon, ShieldCheckIcon } from './Icons';
+import {
+  AlertTriangleIcon,
+  ChevronRightIcon,
+  CompassTourIcon,
+  RefreshClockIcon,
+  ShieldCheckIcon,
+  VolumeOffIcon,
+  VolumeOnIcon,
+} from './Icons';
 
 export interface DermalLaser3DStageProps {
   locale: Locale;
@@ -399,13 +423,30 @@ export function DermalLaser3DStage({
   const [calloutPins, setCalloutPins] = useState<ProjectedCalloutPin[]>([]);
   const [activePhaseId, setActivePhaseId] = useState<MedspaActivityPhaseId>('skin-mapping');
   const [autoCycle, setAutoCycle] = useState<boolean>(true);
+  const [tourActive, setTourActive] = useState<boolean>(false);
+  const [tourStopIndex, setTourStopIndex] = useState<number>(0);
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(false);
+
   const directorRef = useRef<MedspaDirectorState>(createMedspaDirectorState('skin-mapping', true));
+  const tourRef = useRef<MedspaGuidedTourState>(createMedspaGuidedTourState(CAMERA_PRESETS['clinical-orbit']));
+  const audioFoleyRef = useRef<MedspaAudioFoleyController | null>(null);
+  const currentPoseGetterRef = useRef<() => GuidedCameraPose>(() => CAMERA_PRESETS['clinical-orbit']);
+
+  const syncPhaseFromTourStop = (stopIdx: number) => {
+    const stop = getMedspaTourStop(stopIdx);
+    const nextDir = selectMedspaActivityPhase(directorRef.current, stop.linkedPhaseId, false);
+    directorRef.current = nextDir;
+    setActivePhaseId(nextDir.phaseId);
+    audioFoleyRef.current?.setAmbientContext(nextDir.phaseId, stateRef.current.calibration.cryogenOn);
+    audioFoleyRef.current?.playTourStopChime(stopIdx);
+  };
 
   const handleSelectPhase = (phaseId: MedspaActivityPhaseId) => {
     const next = selectMedspaActivityPhase(directorRef.current, phaseId, true);
     directorRef.current = next;
     setActivePhaseId(next.phaseId);
     setAutoCycle(next.autoCycle);
+    audioFoleyRef.current?.playPhaseTransition(phaseId);
   };
 
   const handleToggleAutoCycle = () => {
@@ -414,7 +455,56 @@ export function DermalLaser3DStage({
     setAutoCycle(next.autoCycle);
   };
 
+  const handleToggleTour = () => {
+    if (tourRef.current.active) {
+      tourRef.current = cancelMedspaGuidedTour(tourRef.current);
+      setTourActive(false);
+      return;
+    }
+    const pose = currentPoseGetterRef.current();
+    const nextTour = startMedspaGuidedTour(pose, 0);
+    tourRef.current = nextTour;
+    setTourActive(true);
+    setTourStopIndex(nextTour.stopIndex);
+    syncPhaseFromTourStop(nextTour.stopIndex);
+  };
+
+  const handleJumpTourStop = (nextStopIndex: number) => {
+    const pose = currentPoseGetterRef.current();
+    const nextTour = jumpMedspaGuidedTourStop(tourRef.current, pose, nextStopIndex);
+    tourRef.current = nextTour;
+    setTourActive(true);
+    setTourStopIndex(nextTour.stopIndex);
+    syncPhaseFromTourStop(nextTour.stopIndex);
+  };
+
+  const handleToggleSound = () => {
+    const foley = audioFoleyRef.current;
+    if (!foley) return;
+    const next = foley.toggle();
+    foley.setAmbientContext(directorRef.current.phaseId, stateRef.current.calibration.cryogenOn);
+    setSoundEnabled(next);
+  };
+
   const activePhaseSpec = useMemo(() => getActivityPhaseSpec(activePhaseId), [activePhaseId]);
+  const activeTourStop = useMemo(() => getMedspaTourStop(tourStopIndex), [tourStopIndex]);
+
+  useEffect(() => {
+    const foley = createMedspaAudioFoley({ attachGlobalLifecycle: true });
+    audioFoleyRef.current = foley;
+    return () => {
+      foley.dispose();
+      audioFoleyRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    audioFoleyRef.current?.setPaused(simPaused);
+  }, [simPaused]);
+
+  useEffect(() => {
+    audioFoleyRef.current?.setAmbientContext(activePhaseId, calibration.cryogenOn);
+  }, [activePhaseId, calibration.cryogenOn]);
 
   const stateRef = useRef({
     theme,
@@ -516,7 +606,7 @@ export function DermalLaser3DStage({
     const keyLight = new THREE.DirectionalLight('#FFF3E0', 2.45);
     keyLight.position.set(4.8, 7.6, 5.8);
     keyLight.castShadow = true;
-    const shadowSize = isSwiftShader ? 512 : 2048;
+    const shadowSize = isSwiftShader ? 512 : Math.min(1024, tierProfile.shadowMapSize);
     keyLight.shadow.mapSize.set(shadowSize, shadowSize);
     keyLight.shadow.camera.near = 1.0;
     keyLight.shadow.camera.far = 24.0;
@@ -1510,6 +1600,19 @@ export function DermalLaser3DStage({
       lastClientY: 0,
     };
 
+    currentPoseGetterRef.current = (): GuidedCameraPose => ({
+      yaw: orbit.yaw,
+      pitch: orbit.pitch,
+      radius: orbit.radius,
+      target: [orbit.curX, orbit.curY, orbit.curZ],
+    });
+
+    const cancelActiveTour = () => {
+      if (!tourRef.current.active) return;
+      tourRef.current = cancelMedspaGuidedTour(tourRef.current);
+      setTourActive(false);
+    };
+
     let lastCameraMode = stateRef.current.cameraMode;
     let lastTheme: Theme | null = null;
     let lastWeek = stateRef.current.roadmapWeek;
@@ -1524,6 +1627,8 @@ export function DermalLaser3DStage({
     let recoilOffset = 0;
     let calloutAccum = 0;
     let lastReportedPhaseId: MedspaActivityPhaseId = directorRef.current.phaseId;
+    let lastReportedTourStopIdx = tourRef.current.stopIndex;
+    let lastTourWallMs = performance.now();
     let smoothSweepX = 0;
     let smoothSweepZ = 0;
     let smoothLiftY = 0.16;
@@ -1563,6 +1668,7 @@ export function DermalLaser3DStage({
         const dy = ev.clientY - orbit.lastClientY;
         if (Math.hypot(dx, dy) > 3) {
           orbit.dragMoved = true;
+          cancelActiveTour();
         }
         orbit.lastClientX = ev.clientX;
         orbit.lastClientY = ev.clientY;
@@ -1596,6 +1702,7 @@ export function DermalLaser3DStage({
     const handleWheel = (ev: WheelEvent) => {
       if (!(ev.ctrlKey || ev.metaKey || ev.altKey)) return;
       ev.preventDefault();
+      cancelActiveTour();
       orbit.targetRadius = Math.max(2.9, Math.min(9.2, orbit.targetRadius + ev.deltaY * 0.003));
     };
 
@@ -1607,6 +1714,7 @@ export function DermalLaser3DStage({
 
     const handleToggleSim = () => setSimPaused((p) => !p);
     const handleResetCam = () => {
+      cancelActiveTour();
       const p = CAMERA_PRESETS[stateRef.current.cameraMode];
       orbit.targetYaw = p.yaw;
       orbit.targetPitch = p.pitch;
@@ -1660,6 +1768,9 @@ export function DermalLaser3DStage({
       const s = stateRef.current;
       const motionScale = resolveMotionScale(reducedMotion, s.simPaused);
       const effDt = dt * motionScale;
+      const nowWallMs = performance.now();
+      const rawWallSec = Math.max(0, (nowWallMs - lastTourWallMs) * 0.001);
+      lastTourWallMs = nowWallMs;
 
       // Sync Dual Suite Lighting (Sunlit Zurich vs Darkroom OCT)
       if (s.theme !== lastTheme) {
@@ -1703,6 +1814,7 @@ export function DermalLaser3DStage({
 
       if (s.cameraMode !== lastCameraMode) {
         lastCameraMode = s.cameraMode;
+        cancelActiveTour();
         const p = CAMERA_PRESETS[s.cameraMode];
         orbit.targetYaw = p.yaw;
         orbit.targetPitch = p.pitch;
@@ -1716,20 +1828,71 @@ export function DermalLaser3DStage({
         lastPulseId = s.pulseTriggerId;
         pulseFlash = 1.0;
         recoilOffset = 0.085;
+        audioFoleyRef.current?.playLaserPulse({
+          wavelengthNm: s.calibration.wavelength.wavelengthNm,
+          fluenceJcm2: s.calibration.fluenceJcm2,
+          blocked: false,
+          cryogenOn: s.calibration.cryogenOn,
+        });
       }
       if (s.blockedFlashId !== lastBlockedId) {
         lastBlockedId = s.blockedFlashId;
         pulseFlash = 0.85;
+        audioFoleyRef.current?.playLaserPulse({
+          wavelengthNm: s.calibration.wavelength.wavelengthNm,
+          fluenceJcm2: s.calibration.fluenceJcm2,
+          blocked: true,
+          cryogenOn: s.calibration.cryogenOn,
+        });
       }
       pulseFlash = dampValue(pulseFlash, 0.28, 3.6, dt);
       recoilOffset = dampValue(recoilOffset, 0, 8.5, dt);
 
-      orbit.yaw = dampValue(orbit.yaw, orbit.targetYaw, 6.2, dt);
-      orbit.pitch = dampValue(orbit.pitch, orbit.targetPitch, 6.2, dt);
-      orbit.radius = dampValue(orbit.radius, orbit.targetRadius, 6.2, dt);
-      orbit.curX = dampValue(orbit.curX, orbit.targetX, 6.2, dt);
-      orbit.curY = dampValue(orbit.curY, orbit.targetY, 6.2, dt);
-      orbit.curZ = dampValue(orbit.curZ, orbit.targetZ, 6.2, dt);
+      // Wave 19F: 4-Stop Guided Cinematic Camera Tour (C2 quintic smoothstep spherical/target glide)
+      if (tourRef.current.active && !s.simPaused) {
+        const tourStepDt = isSwiftShader ? Math.min(0.4, rawWallSec) : dt;
+        tourRef.current = advanceMedspaGuidedTour(tourRef.current, tourStepDt);
+        const evaluated = evaluateMedspaGuidedTour(tourRef.current);
+        const { pose, stop } = evaluated;
+        orbit.yaw = pose.yaw;
+        orbit.targetYaw = pose.yaw;
+        orbit.pitch = pose.pitch;
+        orbit.targetPitch = pose.pitch;
+        orbit.radius = pose.radius;
+        orbit.targetRadius = pose.radius;
+        orbit.curX = pose.target[0];
+        orbit.targetX = pose.target[0];
+        orbit.curY = pose.target[1];
+        orbit.targetY = pose.target[1];
+        orbit.curZ = pose.target[2];
+        orbit.targetZ = pose.target[2];
+
+        if (tourRef.current.stopIndex !== lastReportedTourStopIdx) {
+          lastReportedTourStopIdx = tourRef.current.stopIndex;
+          setTourStopIndex(tourRef.current.stopIndex);
+          directorRef.current = selectMedspaActivityPhase(
+            directorRef.current,
+            stop.linkedPhaseId,
+            false,
+          );
+          if (directorRef.current.phaseId !== lastReportedPhaseId) {
+            lastReportedPhaseId = directorRef.current.phaseId;
+            setActivePhaseId(directorRef.current.phaseId);
+          }
+          audioFoleyRef.current?.setAmbientContext(
+            directorRef.current.phaseId,
+            s.calibration.cryogenOn,
+          );
+          audioFoleyRef.current?.playTourStopChime(tourRef.current.stopIndex);
+        }
+      } else {
+        orbit.yaw = dampValue(orbit.yaw, orbit.targetYaw, 6.2, dt);
+        orbit.pitch = dampValue(orbit.pitch, orbit.targetPitch, 6.2, dt);
+        orbit.radius = dampValue(orbit.radius, orbit.targetRadius, 6.2, dt);
+        orbit.curX = dampValue(orbit.curX, orbit.targetX, 6.2, dt);
+        orbit.curY = dampValue(orbit.curY, orbit.targetY, 6.2, dt);
+        orbit.curZ = dampValue(orbit.curZ, orbit.targetZ, 6.2, dt);
+      }
 
       const cosP = Math.cos(orbit.pitch);
       camera.position.set(
@@ -1767,13 +1930,14 @@ export function DermalLaser3DStage({
       }
 
       // Wave 18 Living World Activity Director (zero 60Hz React state churn)
-      if (!s.simPaused && effDt > 0) {
+      if (!s.simPaused && effDt > 0 && !tourRef.current.active) {
         directorRef.current = advanceMedspaDirector(directorRef.current, effDt);
       }
       const director = directorRef.current;
       if (director.phaseId !== lastReportedPhaseId) {
         lastReportedPhaseId = director.phaseId;
         setActivePhaseId(director.phaseId);
+        audioFoleyRef.current?.playPhaseTransition(director.phaseId);
       }
       const phaseSpec = getActivityPhaseSpec(director.phaseId);
       const phaseProgress01 = Math.min(1, director.phaseElapsedSec / phaseSpec.durationSec);
@@ -2100,9 +2264,84 @@ export function DermalLaser3DStage({
           )}
         </div>
 
-        <div className="hidden sm:flex items-center gap-1.5">
+        <div className="pointer-events-auto flex items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="btn-guided-tour"
+            aria-pressed={tourActive}
+            onClick={handleToggleTour}
+            className="font-mono-tech inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[9.5px] sm:text-[10px] font-semibold tracking-wide transition-colors cursor-pointer whitespace-nowrap shadow-sm"
+            style={{
+              backgroundColor: tourActive
+                ? 'rgba(154, 120, 66, 0.94)'
+                : 'rgba(15, 23, 42, 0.88)',
+              borderColor: tourActive
+                ? 'rgba(253, 230, 138, 0.85)'
+                : 'rgba(214, 178, 103, 0.45)',
+              color: '#FAF8F4',
+            }}
+          >
+            <CompassTourIcon className="h-3 w-3 shrink-0" />
+            <span>
+              {tourActive
+                ? `Tour ${activeTourStop.badge}/04`
+                : locale === 'vi'
+                ? 'Tour 3D'
+                : 'Tour'}
+            </span>
+          </button>
+
+          {tourActive && (
+            <button
+              type="button"
+              data-testid="btn-guided-tour-next"
+              onClick={() => handleJumpTourStop((tourStopIndex + 1) % MEDSPA_GUIDED_TOUR_STOPS.length)}
+              aria-label={locale === 'vi' ? 'Điểm tham quan tiếp theo' : 'Next guided tour viewpoint'}
+              className="font-mono-tech inline-flex h-6 w-6 items-center justify-center rounded-full border transition-colors cursor-pointer shadow-sm"
+              style={{
+                backgroundColor: 'rgba(15, 23, 42, 0.88)',
+                borderColor: 'rgba(214, 178, 103, 0.55)',
+                color: '#FDE68A',
+              }}
+            >
+              <ChevronRightIcon className="h-3.5 w-3.5 shrink-0" />
+            </button>
+          )}
+
+          <button
+            type="button"
+            data-testid="btn-sound-toggle"
+            aria-pressed={soundEnabled}
+            onClick={handleToggleSound}
+            className="font-mono-tech inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[9.5px] sm:text-[10px] font-semibold tracking-wide transition-colors cursor-pointer whitespace-nowrap shadow-sm"
+            style={{
+              backgroundColor: soundEnabled
+                ? 'rgba(6, 95, 70, 0.92)'
+                : 'rgba(15, 23, 42, 0.88)',
+              borderColor: soundEnabled
+                ? 'rgba(52, 211, 153, 0.7)'
+                : 'rgba(255, 255, 255, 0.2)',
+              color: '#F8FAFC',
+            }}
+          >
+            {soundEnabled ? (
+              <VolumeOnIcon className="h-3 w-3 shrink-0" />
+            ) : (
+              <VolumeOffIcon className="h-3 w-3 shrink-0" />
+            )}
+            <span>
+              {locale === 'vi'
+                ? soundEnabled
+                  ? 'Âm Thanh: BẬT'
+                  : 'Âm Thanh: TẮT'
+                : soundEnabled
+                ? 'Sound: ON'
+                : 'Sound: OFF'}
+            </span>
+          </button>
+
           <span
-            className="font-mono-tech rounded-full border px-2.5 py-1 text-[10px] font-medium"
+            className="hidden xl:inline-flex font-mono-tech rounded-full border px-2.5 py-1 text-[10px] font-medium whitespace-nowrap"
             style={{
               backgroundColor: 'rgba(15, 23, 42, 0.86)',
               borderColor: 'rgba(255, 255, 255, 0.16)',
@@ -2115,7 +2354,7 @@ export function DermalLaser3DStage({
 
           <span
             data-testid="stage-fps-pill"
-            className="font-mono-tech rounded-full border px-2.5 py-1 text-[10px] font-semibold"
+            className="hidden sm:inline-flex font-mono-tech rounded-full border px-2.5 py-1 text-[10px] font-semibold whitespace-nowrap"
             style={{
               backgroundColor: 'rgba(15, 23, 42, 0.86)',
               borderColor: 'rgba(255, 255, 255, 0.16)',
@@ -2163,22 +2402,66 @@ export function DermalLaser3DStage({
         ))}
       </div>
 
-      {/* Bottom HUD: Histological Stratum Readout + Compact Clinic Living Treatment Bar */}
+      {/* Bottom HUD: Guided Tour Stop Readout / Stratum Readout + Compact Clinic Living Treatment Bar */}
       <div className="pointer-events-none absolute bottom-2.5 left-2.5 right-2.5 flex flex-wrap items-end justify-between gap-2">
-        <div
-          className="hidden md:flex font-mono-tech items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[10px]"
-          style={{
-            backgroundColor: 'rgba(15, 23, 42, 0.86)',
-            borderColor: 'rgba(255, 255, 255, 0.16)',
-            color: '#F8FAFC',
-          }}
-        >
-          <span className="opacity-70">{locale === 'vi' ? 'Tầng:' : 'Stratum:'}</span>
-          <strong style={{ color: '#FDE68A' }}>{activeStratumSpec.label[locale]}</strong>
-          <span className="opacity-65">
-            ({activeStratumSpec.minDepthMm.toFixed(1)}–{activeStratumSpec.maxDepthMm.toFixed(1)}mm)
-          </span>
-        </div>
+        {tourActive ? (
+          <div
+            data-testid="guided-tour-banner"
+            className="pointer-events-auto hidden md:flex flex-col gap-1 rounded-xl border px-2.5 py-1.5 shadow-lg max-w-[360px]"
+            style={{
+              backgroundColor: 'rgba(15, 23, 42, 0.9)',
+              borderColor: 'rgba(214, 178, 103, 0.58)',
+              color: '#F8FAFC',
+            }}
+          >
+            <div className="flex items-center justify-between gap-2 font-mono-tech text-[9.5px]">
+              <span className="font-bold truncate" style={{ color: '#FDE68A' }}>
+                {activeTourStop.title[locale]}
+              </span>
+              <div className="flex items-center gap-1 shrink-0">
+                {MEDSPA_GUIDED_TOUR_STOPS.map((stop) => {
+                  const isCurrent = stop.index === tourStopIndex;
+                  return (
+                    <button
+                      key={stop.id}
+                      type="button"
+                      data-testid={`btn-tour-stop-${stop.badge}`}
+                      onClick={() => handleJumpTourStop(stop.index)}
+                      aria-label={stop.title[locale]}
+                      className="rounded px-1 py-0.5 text-[8.5px] font-bold cursor-pointer transition-colors"
+                      style={{
+                        backgroundColor: isCurrent
+                          ? '#D99B38'
+                          : 'rgba(148, 163, 184, 0.2)',
+                        color: isCurrent ? '#0F172A' : '#CBD5E1',
+                      }}
+                    >
+                      {stop.badge}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="text-[10px] leading-snug opacity-80 truncate">
+              {activeTourStop.caption[locale]}
+            </div>
+          </div>
+        ) : (
+          <div
+            className="hidden md:flex font-mono-tech items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[10px]"
+            style={{
+              backgroundColor: 'rgba(15, 23, 42, 0.86)',
+              borderColor: 'rgba(255, 255, 255, 0.16)',
+              color: '#F8FAFC',
+            }}
+          >
+            <span className="opacity-70">{locale === 'vi' ? 'Tầng:' : 'Stratum:'}</span>
+            <strong style={{ color: '#FDE68A' }}>{activeStratumSpec.label[locale]}</strong>
+            <span className="opacity-65">
+              ({activeStratumSpec.minDepthMm.toFixed(1)}–{activeStratumSpec.maxDepthMm.toFixed(1)}mm)
+            </span>
+          </div>
+        )}
 
         {/* Clinic Living Treatment Bar (4 clickable choreography phases + Auto-Cycle toggle) */}
         <div
